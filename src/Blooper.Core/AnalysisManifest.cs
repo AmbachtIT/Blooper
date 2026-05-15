@@ -4,4 +4,7 @@ public sealed record AnalysisManifest(
     Song Source,
     DateTimeOffset AnalyzedAt,
     string AnalyzerVersion,
-    IReadOnlyList<Chapter> Chapters);
+    IReadOnlyList<Chapter> Chapters)
+{
+    public const string CurrentVersion = "0.1.0";
+}

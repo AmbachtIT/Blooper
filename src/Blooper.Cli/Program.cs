@@ -1,4 +1,5 @@
 using Blooper.Analyzer.Pipeline;
+using Blooper.Core;
 using Blooper.Tools;
 
 var log = new ConsoleLogger();
@@ -80,7 +81,13 @@ static async Task<int> RunAnalyzeAsync(string[] args, IConsoleLogger log)
     foreach (var ch in chaptersWithTracks)
         log.Info($"    [{ch.Index}] tracks: {string.Join(", ", ch.Tracks.Select(t => t.Stem))}");
 
-    log.Warn("Remaining stage (manifest) not implemented yet.");
+    var manifest = new AnalysisManifest(
+        Source: decoded.Source,
+        AnalyzedAt: DateTimeOffset.UtcNow,
+        AnalyzerVersion: AnalysisManifest.CurrentVersion,
+        Chapters: chaptersWithTracks);
+    var manifestPath = Path.Combine(sidecar, "manifest.json");
+    await new ManifestWriter(log).WriteAsync(manifest, manifestPath);
     return 0;
 }
 
