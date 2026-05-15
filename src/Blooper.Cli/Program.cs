@@ -26,7 +26,7 @@ static async Task<int> RunAnalyzeAsync(string[] args, IConsoleLogger log)
 {
     if (args.Length < 2)
     {
-        log.Error("Usage: blooper analyze <song-path>");
+        log.Error("Usage: blooper analyze <song-path> [--model <name>]");
         return 2;
     }
 
@@ -35,6 +35,20 @@ static async Task<int> RunAnalyzeAsync(string[] args, IConsoleLogger log)
     {
         log.Error($"File not found: {path}");
         return 2;
+    }
+
+    var model = StemSeparator.DefaultModel;
+    for (var i = 2; i < args.Length; i++)
+    {
+        if ((args[i] == "--model" || args[i] == "-m") && i + 1 < args.Length)
+        {
+            model = args[++i];
+        }
+        else
+        {
+            log.Error($"Unknown or incomplete option: {args[i]}");
+            return 2;
+        }
     }
 
     log.Info("Checking required tools…");
@@ -47,7 +61,7 @@ static async Task<int> RunAnalyzeAsync(string[] args, IConsoleLogger log)
         return 1;
     }
 
-    log.Info($"Analyzing: {path}");
+    log.Info($"Analyzing: {path} (model: {model})");
     var sidecar = Decoder.GetDefaultSidecarDir(path);
 
     var decoder = new Decoder(log);
@@ -59,7 +73,7 @@ static async Task<int> RunAnalyzeAsync(string[] args, IConsoleLogger log)
 
     var separator = new StemSeparator(log);
     var stemsDir = Path.Combine(sidecar, "stems-full");
-    var stems = await separator.SeparateAsync(decoded.Decoded, stemsDir);
+    var stems = await separator.SeparateAsync(decoded.Decoded, stemsDir, model);
     var stemLabel = stems.FromCache ? "cached" : "separated";
     log.Info($"  {stemLabel} ({stems.Model}): {string.Join(", ", stems.Stems.Keys.OrderBy(k => k))}");
 
@@ -77,7 +91,7 @@ static async Task<int> RunAnalyzeAsync(string[] args, IConsoleLogger log)
         log.Info($"    [{ch.Index}] {ch.Start:c} - {ch.End:c} ({ch.Measures.Count} measures @ {ch.Bpm:F2} BPM)");
 
     var perChapter = new PerChapterSeparator(log);
-    var chaptersWithTracks = await perChapter.SeparateAsync(decoded.Decoded, chapters, sidecar);
+    var chaptersWithTracks = await perChapter.SeparateAsync(decoded.Decoded, chapters, sidecar, model);
     foreach (var ch in chaptersWithTracks)
         log.Info($"    [{ch.Index}] tracks: {string.Join(", ", ch.Tracks.Select(t => t.Stem))}");
 
@@ -97,9 +111,10 @@ static int PrintHelp()
         blooper - analyze a song into chapters and tracks
 
         Usage:
-          blooper bootstrap          Check / install required tools (ffmpeg, python, demucs)
-          blooper analyze <path>     Analyze the given MP3 or WAV file
-          blooper help               Show this help
+          blooper bootstrap                       Check / install required tools (ffmpeg, python, demucs)
+          blooper analyze <path> [--model <name>] Analyze an MP3 or WAV. Default model: htdemucs (4 stems).
+                                                   htdemucs_6s adds piano + guitar (slower).
+          blooper help                            Show this help
         """);
     return 0;
 }
