@@ -6,7 +6,7 @@ namespace Blooper.Analyzer.Tests;
 public class MeasureFingerprinterTests
 {
     [Fact]
-    public async Task FingerprintsAreL2NormalizedAndContainNoNaN()
+    public async Task FingerprintsAreFiniteAndExpectedShape()
     {
         var probe = await WavProbe.ProbeAsync(TestFixtures.BeckstromDrumLoop, CancellationToken.None);
         var measures = new List<Measure>
@@ -23,8 +23,8 @@ public class MeasureFingerprinterTests
         {
             Assert.Equal(MeasureFingerprinter.NumMelBands, p.Features.Length);
             foreach (var x in p.Features) Assert.False(double.IsNaN(x) || double.IsInfinity(x));
-            var norm = Math.Sqrt(p.Features.Sum(x => x * x));
-            Assert.InRange(norm, 0.99, 1.01);
+            // Log-mel: values are typically negative (log of small linear energies).
+            // No normalization here — the segmenter handles centering/normalizing.
         }
     }
 

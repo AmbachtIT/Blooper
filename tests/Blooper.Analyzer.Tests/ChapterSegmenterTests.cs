@@ -66,8 +66,8 @@ public class ChapterSegmenterTests
     {
         // 5 measures in band 0, 2 in band 2. The 2-measure tail is below the
         // 4-measure minimum, so its boundary should be dropped and the tail
-        // folded back in. Explicit min=4 here because the production default
-        // is 8, which would short-circuit on this 7-measure input.
+        // folded back in. Explicit small min + window because the production
+        // defaults short-circuit on this 7-measure input.
         var (measures, fps) = BuildSynthetic(
         [
             Vec(1, 0, 0), Vec(1, 0, 0), Vec(1, 0, 0), Vec(1, 0, 0), Vec(1, 0, 0),
@@ -75,7 +75,7 @@ public class ChapterSegmenterTests
         ]);
 
         var chapters = new ChapterSegmenter(new TestLogger())
-            .Segment(measures, fps, minChapterMeasures: 4);
+            .Segment(measures, fps, minChapterMeasures: 4, windowMeasures: 2);
 
         Assert.Single(chapters);
         Assert.Equal(7, chapters[0].Measures.Count);
@@ -98,7 +98,9 @@ public class ChapterSegmenterTests
     [Fact]
     public void RespectsCustomMinChapterLength()
     {
-        // With a min of 2 measures, a 3+3 split should be accepted.
+        // With min=2 and window=2, a 3+3 split should be accepted. The novelty
+        // peak lands at p=3 (left=fp[1..2], right=fp[3..4]) where one side is
+        // all-band0 and the other all-band2.
         var (measures, fps) = BuildSynthetic(
         [
             Vec(1, 0, 0), Vec(1, 0, 0), Vec(1, 0, 0),
@@ -106,7 +108,7 @@ public class ChapterSegmenterTests
         ]);
 
         var chapters = new ChapterSegmenter(new TestLogger())
-            .Segment(measures, fps, minChapterMeasures: 2);
+            .Segment(measures, fps, minChapterMeasures: 2, windowMeasures: 2);
 
         Assert.Equal(2, chapters.Count);
         Assert.Equal(3, chapters[0].Measures.Count);
@@ -129,5 +131,73 @@ public class ChapterSegmenterTests
     {
         var boundaries = ChapterSegmenter.EnforceMinLength([2, 5, 9], totalMeasures: 10, minLength: 4);
         Assert.Equal(new[] { 5 }, boundaries);
+    }
+
+    [Fact]
+    public void WindowMeanAveragesAndRenormalizes()
+    {
+        // Two vectors averaging to (0.5, 0.5, 0) (a 45° direction in the first plane).
+        // After re-normalization the result should be (1/sqrt(2), 1/sqrt(2), 0).
+        var vectors = new double[][] { [1, 0, 0], [0, 1, 0] };
+        var mean = ChapterSegmenter.WindowMean(vectors, start: 0, length: 2);
+
+        var inv = 1.0 / Math.Sqrt(2);
+        Assert.Equal(inv, mean[0], 9);
+        Assert.Equal(inv, mean[1], 9);
+        Assert.Equal(0.0, mean[2], 9);
+    }
+
+    [Fact]
+    public void MeanCenterAndNormalizeSubtractsSongMean()
+    {
+        // Two raw vectors (-1, 0, 0) and (1, 0, 0). Song mean is (0, 0, 0).
+        // After centering: same vectors. After L2-normalize: same magnitudes (1).
+        var fps = new List<MeasureFingerprint>
+        {
+            new(0, [-1, 0, 0]),
+            new(1, [1, 0, 0]),
+        };
+        var centered = ChapterSegmenter.MeanCenterAndNormalize(fps);
+
+        Assert.Equal(-1.0, centered[0][0], 9);
+        Assert.Equal(1.0, centered[1][0], 9);
+
+        // Two vectors with a non-zero song mean: (1, 0, 0) and (3, 0, 0). Mean = (2, 0, 0).
+        // Centered: (-1, 0, 0) and (1, 0, 0). After normalize: (-1, 0, 0) and (1, 0, 0).
+        var fps2 = new List<MeasureFingerprint>
+        {
+            new(0, [1, 0, 0]),
+            new(1, [3, 0, 0]),
+        };
+        var centered2 = ChapterSegmenter.MeanCenterAndNormalize(fps2);
+
+        Assert.Equal(-1.0, centered2[0][0], 9);
+        Assert.Equal(1.0, centered2[1][0], 9);
+    }
+
+    [Fact]
+    public void NoveltyCurvePeaksAtTheBoundary()
+    {
+        // With 12 measures (6 band0, 6 band2) and W=4, the novelty curve forms a
+        // plateau across positions where both windows are fully separated by the
+        // section change. The local-max picker selects the first plateau element,
+        // so the detected boundary is offset from the "true" mid-song boundary by
+        // up to W-1. On real (noisy) songs this plateau doesn't form. The test
+        // verifies we detect *a* boundary, not the exact position.
+        var (measures, fps) = BuildSynthetic(
+        [
+            Vec(1, 0, 0), Vec(1, 0, 0), Vec(1, 0, 0),
+            Vec(1, 0, 0), Vec(1, 0, 0), Vec(1, 0, 0),
+            Vec(0, 0, 1), Vec(0, 0, 1), Vec(0, 0, 1),
+            Vec(0, 0, 1), Vec(0, 0, 1), Vec(0, 0, 1),
+        ]);
+
+        var chapters = new ChapterSegmenter(new TestLogger())
+            .Segment(measures, fps, minChapterMeasures: 4, windowMeasures: 4);
+
+        Assert.Equal(2, chapters.Count);
+        Assert.True(chapters[0].Measures.Count >= 4);
+        Assert.True(chapters[1].Measures.Count >= 4);
+        Assert.Equal(12, chapters[0].Measures.Count + chapters[1].Measures.Count);
     }
 }

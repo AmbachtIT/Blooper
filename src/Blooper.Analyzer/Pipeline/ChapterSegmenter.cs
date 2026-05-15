@@ -5,25 +5,15 @@ namespace Blooper.Analyzer.Pipeline;
 
 public sealed class ChapterSegmenter
 {
-    // Tuned against a real 3-minute pop song (~86 measures): visible structural
-    // peaks in consecutive-cosine-distance are around 0.05-0.10 with the v1
-    // L2-normalized linear-mel fingerprint. 0.3 (orthogonal-vector threshold)
-    // never triggers on real material.
-    public const double DefaultDistanceThreshold = 0.05;
-    // Set to one 8-bar phrase. Smaller values produce noisy mini-splits.
+    // Tuned with the log-mel fingerprint and the W=4 windowed novelty curve below.
+    // Real-song peaks at structural boundaries land around 0.15-0.4; intra-section
+    // values are typically <0.05.
+    public const double DefaultDistanceThreshold = 0.10;
+    // One 8-bar phrase. Smaller values let mini-splits through.
     public const int DefaultMinChapterMeasures = 8;
-
-    // FUTURE: the current fingerprint (linear mel-band energies, L2-normalized) is too
-    // smooth for typical pop-song structure detection. Two improvements that should
-    // sharpen the boundary peaks and let us raise the threshold back up to a more
-    // robust value:
-    //   1. Log-compress mel energies before L2 normalization. Perceptually scaled,
-    //      less dominated by bass-heavy bands, and discriminates between sections
-    //      that share instrumentation but differ in arrangement.
-    //   2. Sliding-window smoothing: replace each measure's fingerprint with the
-    //      mean of a window of ~4-8 measures, then compute distances between
-    //      windows. This emphasizes section-level changes over single-measure noise.
-    // With both, the threshold should robustly land near 0.1-0.15 for real songs.
+    // Half-window for the left/right comparison. 4 measures ≈ a chord progression
+    // at typical pop tempos; section-scale structure shows up as a clear peak.
+    public const int DefaultWindowMeasures = 4;
 
     private readonly IConsoleLogger _log;
 
@@ -36,26 +26,53 @@ public sealed class ChapterSegmenter
         IReadOnlyList<Measure> measures,
         IReadOnlyList<MeasureFingerprint> fingerprints,
         double distanceThreshold = DefaultDistanceThreshold,
-        int minChapterMeasures = DefaultMinChapterMeasures)
+        int minChapterMeasures = DefaultMinChapterMeasures,
+        int windowMeasures = DefaultWindowMeasures)
     {
         if (measures.Count != fingerprints.Count)
             throw new ArgumentException(
                 $"Measure count ({measures.Count}) must match fingerprint count ({fingerprints.Count}).");
+        if (windowMeasures < 1)
+            throw new ArgumentOutOfRangeException(nameof(windowMeasures));
         if (measures.Count == 0) return [];
 
-        if (measures.Count <= minChapterMeasures)
+        if (measures.Count <= minChapterMeasures || measures.Count < 2 * windowMeasures)
         {
             _log.Info($"  too few measures ({measures.Count}) for segmentation; one chapter.");
             return [BuildChapter(0, measures, 0, measures.Count)];
         }
 
-        var distances = new double[measures.Count - 1];
-        for (var i = 0; i < distances.Length; i++)
-            distances[i] = CosineDistance(fingerprints[i].Features, fingerprints[i + 1].Features);
+        // Mean-center the raw log-mel fingerprints across the song, then L2-normalize.
+        // Each measure becomes a unit vector capturing how its spectrum deviates from
+        // the song's average. Without centering, log-mel vectors all sit in the
+        // same all-negative octant and their L2-normalized directions are nearly
+        // identical — every novelty distance collapses to ~0.
+        var centered = MeanCenterAndNormalize(fingerprints);
 
+        // Novelty curve: for each candidate split p in [W, N-W], compare the mean of
+        // the W measures before p against the mean of the W measures from p onward.
+        // The cosine distance between those two summaries is the boundary score.
+        var pStart = windowMeasures;
+        var pEnd = measures.Count - windowMeasures; // exclusive
+        var distances = new double[pEnd - pStart];
+        for (var idx = 0; idx < distances.Length; idx++)
+        {
+            var p = pStart + idx;
+            var left = WindowMean(centered, p - windowMeasures, windowMeasures);
+            var right = WindowMean(centered, p, windowMeasures);
+            distances[idx] = CosineDistance(left, right);
+        }
+
+        // Local-max peak picking above the threshold. Without the local-max filter,
+        // wide humps in the novelty curve produce many adjacent boundary candidates.
         var rawBoundaries = new List<int>();
-        for (var i = 0; i < distances.Length; i++)
-            if (distances[i] > distanceThreshold) rawBoundaries.Add(i + 1);
+        for (var idx = 0; idx < distances.Length; idx++)
+        {
+            if (distances[idx] <= distanceThreshold) continue;
+            var leftOk = idx == 0 || distances[idx] >= distances[idx - 1];
+            var rightOk = idx == distances.Length - 1 || distances[idx] >= distances[idx + 1];
+            if (leftOk && rightOk) rawBoundaries.Add(pStart + idx);
+        }
 
         var boundaries = EnforceMinLength(rawBoundaries, measures.Count, minChapterMeasures);
 
@@ -70,9 +87,50 @@ public sealed class ChapterSegmenter
             chapters.Add(BuildChapter(c, measures, first, lastExclusive));
         }
 
-        _log.Info($"  segmented into {chapters.Count} chapter(s); boundary distances: " +
+        _log.Info($"  segmented into {chapters.Count} chapter(s); novelty curve: " +
                   $"[{string.Join(", ", distances.Select(d => d.ToString("F2")))}]");
         return chapters;
+    }
+
+    internal static double[][] MeanCenterAndNormalize(IReadOnlyList<MeasureFingerprint> fingerprints)
+    {
+        var n = fingerprints.Count;
+        var dim = fingerprints[0].Features.Length;
+
+        var mean = new double[dim];
+        for (var i = 0; i < n; i++)
+            for (var d = 0; d < dim; d++) mean[d] += fingerprints[i].Features[d];
+        for (var d = 0; d < dim; d++) mean[d] /= n;
+
+        var result = new double[n][];
+        for (var i = 0; i < n; i++)
+        {
+            var v = new double[dim];
+            for (var d = 0; d < dim; d++) v[d] = fingerprints[i].Features[d] - mean[d];
+            L2NormalizeInPlace(v);
+            result[i] = v;
+        }
+        return result;
+    }
+
+    internal static double[] WindowMean(double[][] vectors, int start, int length)
+    {
+        var dim = vectors[0].Length;
+        var mean = new double[dim];
+        for (var m = start; m < start + length; m++)
+            for (var d = 0; d < dim; d++) mean[d] += vectors[m][d];
+        for (var d = 0; d < dim; d++) mean[d] /= length;
+        L2NormalizeInPlace(mean);
+        return mean;
+    }
+
+    private static void L2NormalizeInPlace(double[] v)
+    {
+        double norm = 0;
+        for (var d = 0; d < v.Length; d++) norm += v[d] * v[d];
+        norm = Math.Sqrt(norm);
+        if (norm > 1e-12)
+            for (var d = 0; d < v.Length; d++) v[d] /= norm;
     }
 
     internal static double CosineDistance(double[] a, double[] b)

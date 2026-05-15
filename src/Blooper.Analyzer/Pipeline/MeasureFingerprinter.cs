@@ -11,11 +11,12 @@ public sealed class MeasureFingerprinter
     public const double MinHz = 100.0;
     public const double MaxHz = 8000.0;
 
-    // Feature vector: linear mel-band energies, L2-normalized. Linear (not log) so
-    // bands sit on the same positive scale and cosine on the raw vector is meaningful
-    // without z-score normalization (which amplifies tiny per-measure variations on
-    // short songs and creates false chapter splits). Spectral centroid omitted in v1
-    // because its kHz scale dominates the cosine; revisit when we have more features.
+    // Feature vector: raw log mel-band energies, NOT normalized. Log compression
+    // is dB-like and keeps low/high bands on comparable scales. We deliberately
+    // do NOT L2-normalize here: downstream (ChapterSegmenter) mean-centers across
+    // all measures and then normalizes, which requires the raw values. Normalizing
+    // here first would collapse every measure to nearly the same direction in the
+    // all-negative log-value octant and destroy the signal we're trying to detect.
     public int FeatureCount => NumMelBands;
 
     private readonly IConsoleLogger _log;
@@ -87,16 +88,8 @@ public sealed class MeasureFingerprinter
                 var weight = k <= mid ? (k - lo) / (mid - lo) : (hi - k) / (hi - mid);
                 bandEnergy += spectrum[k] * weight;
             }
-            features[b] = bandEnergy;
+            features[b] = Math.Log(bandEnergy + 1e-9);
         }
-
-        // L2-normalize so cosine distance reduces to a dot product and the absolute
-        // gain of the measure doesn't affect similarity.
-        double norm = 0;
-        for (var b = 0; b < NumMelBands; b++) norm += features[b] * features[b];
-        norm = Math.Sqrt(norm);
-        if (norm > 1e-12)
-            for (var b = 0; b < NumMelBands; b++) features[b] /= norm;
 
         return features;
     }
