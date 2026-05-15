@@ -5,8 +5,25 @@ namespace Blooper.Analyzer.Pipeline;
 
 public sealed class ChapterSegmenter
 {
-    public const double DefaultDistanceThreshold = 0.3;
-    public const int DefaultMinChapterMeasures = 4;
+    // Tuned against a real 3-minute pop song (~86 measures): visible structural
+    // peaks in consecutive-cosine-distance are around 0.05-0.10 with the v1
+    // L2-normalized linear-mel fingerprint. 0.3 (orthogonal-vector threshold)
+    // never triggers on real material.
+    public const double DefaultDistanceThreshold = 0.05;
+    // Set to one 8-bar phrase. Smaller values produce noisy mini-splits.
+    public const int DefaultMinChapterMeasures = 8;
+
+    // FUTURE: the current fingerprint (linear mel-band energies, L2-normalized) is too
+    // smooth for typical pop-song structure detection. Two improvements that should
+    // sharpen the boundary peaks and let us raise the threshold back up to a more
+    // robust value:
+    //   1. Log-compress mel energies before L2 normalization. Perceptually scaled,
+    //      less dominated by bass-heavy bands, and discriminates between sections
+    //      that share instrumentation but differ in arrangement.
+    //   2. Sliding-window smoothing: replace each measure's fingerprint with the
+    //      mean of a window of ~4-8 measures, then compute distances between
+    //      windows. This emphasizes section-level changes over single-measure noise.
+    // With both, the threshold should robustly land near 0.1-0.15 for real songs.
 
     private readonly IConsoleLogger _log;
 

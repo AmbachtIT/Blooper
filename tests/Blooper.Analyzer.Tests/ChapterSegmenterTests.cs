@@ -43,34 +43,39 @@ public class ChapterSegmenterTests
     [Fact]
     public void BimodalFingerprintsSplitAtBoundary()
     {
-        // First 4 measures in band 0, next 4 in band 2. Cosine distance at the boundary
-        // is 1.0 (orthogonal), so well above the 0.3 threshold.
+        // 8 measures in band 0, 8 in band 2. Both halves clear the 8-measure
+        // minimum and the boundary cosine distance is 1.0 (orthogonal vectors).
         var (measures, fps) = BuildSynthetic(
         [
             Vec(1, 0, 0), Vec(1, 0, 0), Vec(1, 0, 0), Vec(1, 0, 0),
+            Vec(1, 0, 0), Vec(1, 0, 0), Vec(1, 0, 0), Vec(1, 0, 0),
+            Vec(0, 0, 1), Vec(0, 0, 1), Vec(0, 0, 1), Vec(0, 0, 1),
             Vec(0, 0, 1), Vec(0, 0, 1), Vec(0, 0, 1), Vec(0, 0, 1),
         ]);
 
         var chapters = new ChapterSegmenter(new TestLogger()).Segment(measures, fps);
 
         Assert.Equal(2, chapters.Count);
-        Assert.Equal(4, chapters[0].Measures.Count);
-        Assert.Equal(4, chapters[1].Measures.Count);
-        Assert.Equal(measures[4].Start, chapters[1].Start);
+        Assert.Equal(8, chapters[0].Measures.Count);
+        Assert.Equal(8, chapters[1].Measures.Count);
+        Assert.Equal(measures[8].Start, chapters[1].Start);
     }
 
     [Fact]
     public void ShortTrailingSectionMergesIntoPreviousChapter()
     {
-        // 5 measures in band 0, 2 in band 2. The 2-measure tail is below the 4-measure
-        // minimum, so its boundary should be dropped and the tail folded back in.
+        // 5 measures in band 0, 2 in band 2. The 2-measure tail is below the
+        // 4-measure minimum, so its boundary should be dropped and the tail
+        // folded back in. Explicit min=4 here because the production default
+        // is 8, which would short-circuit on this 7-measure input.
         var (measures, fps) = BuildSynthetic(
         [
             Vec(1, 0, 0), Vec(1, 0, 0), Vec(1, 0, 0), Vec(1, 0, 0), Vec(1, 0, 0),
             Vec(0, 0, 1), Vec(0, 0, 1),
         ]);
 
-        var chapters = new ChapterSegmenter(new TestLogger()).Segment(measures, fps);
+        var chapters = new ChapterSegmenter(new TestLogger())
+            .Segment(measures, fps, minChapterMeasures: 4);
 
         Assert.Single(chapters);
         Assert.Equal(7, chapters[0].Measures.Count);
