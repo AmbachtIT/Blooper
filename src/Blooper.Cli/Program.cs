@@ -75,7 +75,12 @@ static async Task<int> RunAnalyzeAsync(string[] args, IConsoleLogger log)
     foreach (var ch in chapters)
         log.Info($"    [{ch.Index}] {ch.Start:c} - {ch.End:c} ({ch.Measures.Count} measures @ {ch.Bpm:F2} BPM)");
 
-    log.Warn("Remaining stages (per-chapter demucs -> manifest) not implemented yet.");
+    var perChapter = new PerChapterSeparator(log);
+    var chaptersWithTracks = await perChapter.SeparateAsync(decoded.Decoded, chapters, sidecar);
+    foreach (var ch in chaptersWithTracks)
+        log.Info($"    [{ch.Index}] tracks: {string.Join(", ", ch.Tracks.Select(t => t.Stem))}");
+
+    log.Warn("Remaining stage (manifest) not implemented yet.");
     return 0;
 }
 
