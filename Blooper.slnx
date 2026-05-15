@@ -1,0 +1,11 @@
+<Solution>
+  <Folder Name="/src/">
+    <Project Path="src/Blooper.Analyzer/Blooper.Analyzer.csproj" />
+    <Project Path="src/Blooper.Cli/Blooper.Cli.csproj" />
+    <Project Path="src/Blooper.Core/Blooper.Core.csproj" />
+    <Project Path="src/Blooper.Tools/Blooper.Tools.csproj" />
+  </Folder>
+  <Folder Name="/tests/">
+    <Project Path="tests/Blooper.Analyzer.Tests/Blooper.Analyzer.Tests.csproj" />
+  </Folder>
+</Solution>

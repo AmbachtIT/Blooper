@@ -1,0 +1,109 @@
+using Blooper.Analyzer.Pipeline;
+using Blooper.Tools;
+
+var log = new ConsoleLogger();
+var command = args.Length == 0 ? "help" : args[0].ToLowerInvariant();
+
+return command switch
+{
+    "bootstrap" => await RunBootstrapAsync(log),
+    "analyze" => await RunAnalyzeAsync(args, log),
+    "help" or "-h" or "--help" => PrintHelp(),
+    _ => Unknown(command),
+};
+
+static async Task<int> RunBootstrapAsync(IConsoleLogger log)
+{
+    log.Info("Checking required tools…");
+    var bootstrap = new ToolBootstrap(log);
+    var reports = await bootstrap.EnsureAllAsync();
+    PrintReports(reports, log);
+    return reports.All(r => r.Ok) ? 0 : 1;
+}
+
+static async Task<int> RunAnalyzeAsync(string[] args, IConsoleLogger log)
+{
+    if (args.Length < 2)
+    {
+        log.Error("Usage: blooper analyze <song-path>");
+        return 2;
+    }
+
+    var path = args[1];
+    if (!File.Exists(path))
+    {
+        log.Error($"File not found: {path}");
+        return 2;
+    }
+
+    log.Info("Checking required tools…");
+    var bootstrap = new ToolBootstrap(log);
+    var reports = await bootstrap.EnsureAllAsync();
+    PrintReports(reports, log);
+    if (reports.Any(r => !r.Ok))
+    {
+        log.Error("One or more required tools are missing. Aborting.");
+        return 1;
+    }
+
+    log.Info($"Analyzing: {path}");
+    var sidecar = Decoder.GetDefaultSidecarDir(path);
+
+    var decoder = new Decoder(log);
+    var decoded = await decoder.DecodeAsync(path, sidecar);
+    var decodeLabel = decoded.FromCache ? "cached" : "decoded";
+    log.Info($"  {decodeLabel}: {decoded.Decoded.Path}");
+    log.Info($"  duration: {decoded.Decoded.Duration:c}");
+    log.Info($"  sample rate: {decoded.Decoded.SampleRate} Hz, channels: {decoded.Decoded.ChannelCount}");
+
+    var separator = new StemSeparator(log);
+    var stemsDir = Path.Combine(sidecar, "stems-full");
+    var stems = await separator.SeparateAsync(decoded.Decoded, stemsDir);
+    var stemLabel = stems.FromCache ? "cached" : "separated";
+    log.Info($"  {stemLabel} ({stems.Model}): {string.Join(", ", stems.Stems.Keys.OrderBy(k => k))}");
+
+    var detector = new MeasureDetector(log);
+    var grid = await detector.DetectAsync(stems.Drums);
+    log.Info($"  BPM: {grid.Bpm:F2}, beats: {grid.BeatTimes.Count}, measures ({grid.BeatsPerMeasure}/beat): {grid.Measures.Count}");
+
+    log.Warn("Remaining stages (chapters -> per-chapter demucs -> manifest) not implemented yet.");
+    return 0;
+}
+
+static int PrintHelp()
+{
+    Console.WriteLine("""
+        blooper - analyze a song into chapters and tracks
+
+        Usage:
+          blooper bootstrap          Check / install required tools (ffmpeg, python, demucs)
+          blooper analyze <path>     Analyze the given MP3 or WAV file
+          blooper help               Show this help
+        """);
+    return 0;
+}
+
+static int Unknown(string command)
+{
+    Console.Error.WriteLine($"Unknown command: {command}");
+    PrintHelp();
+    return 2;
+}
+
+static void PrintReports(IReadOnlyList<ToolReport> reports, IConsoleLogger log)
+{
+    foreach (var r in reports)
+    {
+        var prefix = r.State switch
+        {
+            ToolState.AlreadyInstalled => "ok ",
+            ToolState.Installed => "new",
+            ToolState.Missing => "!! ",
+            _ => "?  ",
+        };
+        var version = r.Version is null ? "" : $" ({r.Version})";
+        var line = $"  [{prefix}] {r.Name}{version}: {r.Message}";
+        if (r.Ok) log.Info(line);
+        else log.Error(line);
+    }
+}
