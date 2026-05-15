@@ -2,31 +2,15 @@
   "permissions": {
     "allow": [
       "Bash(dotnet *)",
-      "Bash(where ffmpeg *)",
-      "Bash(where python *)",
-      "Bash(where pip *)",
-      "Bash(where winget *)",
-      "Bash(py --version)",
-      "Bash(py -3 --version)",
-      "PowerShell(pip *)",
+      "Bash(where *)",
       "PowerShell(dotnet sln *)",
       "PowerShell(dotnet add *)",
       "PowerShell(dotnet build *)",
       "PowerShell(dotnet run *)",
       "WebSearch",
-      "WebFetch(domain:ccmixter.org)",
-      "WebFetch(domain:freesound.org)",
-      "WebFetch(domain:archive.org)",
-      "Bash(curl -s \"https://archive.org/metadata/377DrumLoopsSamplePack/metadata\")",
-      "Bash(python -c \"import json,sys; d=json.load\\(sys.stdin\\); m=d.get\\('result', d\\); print\\('license:', m.get\\('licenseurl'\\)\\); print\\('rights:', m.get\\('rights'\\)\\); print\\('creator:', m.get\\('creator'\\)\\); print\\('uploader:', m.get\\('uploader'\\)\\); print\\('title:', m.get\\('title'\\)\\)\")",
-      "Bash(curl -s \"https://archive.org/metadata/beckstrom-modular-drum-loops-1/metadata\")",
-      "Bash(python -c \"import json,sys; d=json.load\\(sys.stdin\\); m=d.get\\('result', d\\); print\\('license:', m.get\\('licenseurl'\\)\\); print\\('rights:', m.get\\('rights'\\)\\); print\\('creator:', m.get\\('creator'\\)\\); print\\('title:', m.get\\('title'\\)\\)\")",
-      "Bash(ffmpeg -i tests/fixtures/beckstrom_127bpm_drum_loop.mp3)",
-      "PowerShell(ffmpeg *)",
       "PowerShell(dotnet test *)",
-      "PowerShell(python -m pip install --user torchcodec 2>&1 | Select-Object -Last 15)",
-      "PowerShell(python -m pip install --user \"torchaudio<2.11\" 2>&1 | Select-Object -Last 15)",
-      "PowerShell(python -m pip uninstall -y torchcodec 2>&1 | Select-Object -Last 5; python -c \"import torchaudio; print\\('torchaudio', torchaudio.__version__\\); print\\('backends:', torchaudio.list_audio_backends\\(\\)\\)\" 2>&1)"
+      "Bash(git add *)",
+      "Bash(git commit -m ' *)",
     ]
   }
 }
