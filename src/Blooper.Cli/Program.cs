@@ -66,7 +66,16 @@ static async Task<int> RunAnalyzeAsync(string[] args, IConsoleLogger log)
     var grid = await detector.DetectAsync(stems.Drums);
     log.Info($"  BPM: {grid.Bpm:F2}, beats: {grid.BeatTimes.Count}, measures ({grid.BeatsPerMeasure}/beat): {grid.Measures.Count}");
 
-    log.Warn("Remaining stages (chapters -> per-chapter demucs -> manifest) not implemented yet.");
+    var fingerprinter = new MeasureFingerprinter(log);
+    var fingerprints = await fingerprinter.FingerprintAsync(decoded.Decoded, grid.Measures);
+
+    var segmenter = new ChapterSegmenter(log);
+    var chapters = segmenter.Segment(grid.Measures, fingerprints);
+    log.Info($"  chapters: {chapters.Count}");
+    foreach (var ch in chapters)
+        log.Info($"    [{ch.Index}] {ch.Start:c} - {ch.End:c} ({ch.Measures.Count} measures @ {ch.Bpm:F2} BPM)");
+
+    log.Warn("Remaining stages (per-chapter demucs -> manifest) not implemented yet.");
     return 0;
 }
 
