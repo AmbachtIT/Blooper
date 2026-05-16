@@ -7,4 +7,5 @@ public sealed record AnalysisManifest(
     IReadOnlyList<Chapter> Chapters)
 {
     public const string CurrentVersion = "0.1.0";
+    public IReadOnlyList<ScaleCandidate> Scales { get; init; } = [];
 }

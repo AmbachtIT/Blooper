@@ -108,6 +108,11 @@ static async Task<int> RunAnalyzeAsync(string[] args, IConsoleLogger log)
     var stemLabel = stems.FromCache ? "cached" : "separated";
     log.Info($"  {stemLabel} ({stems.Model}): {string.Join(", ", stems.Stems.Keys.OrderBy(k => k))}");
 
+    var scaleDetector = new ScaleDetector(log);
+    log.Info("Detecting scale (song)…");
+    var songScales = await scaleDetector.AnalyzeAsync(SongHarmonicStems(stems));
+    log.Info($"  song scale: {FormatScales(songScales)}");
+
     var detector = new MeasureDetector(log);
     var grid = await detector.DetectAsync(stems.Drums);
     log.Info($"  BPM: {grid.Bpm:F2}, beats: {grid.BeatTimes.Count}, measures ({grid.BeatsPerMeasure}/beat): {grid.Measures.Count}");
@@ -127,11 +132,23 @@ static async Task<int> RunAnalyzeAsync(string[] args, IConsoleLogger log)
     foreach (var ch in chaptersWithTracks)
         log.Info($"    [{ch.Index}] tracks: {string.Join(", ", ch.Tracks.Select(t => t.Stem))}");
 
+    log.Info("Detecting scales (per chapter)…");
+    var chaptersWithScales = new List<Chapter>(chaptersWithTracks.Count);
+    foreach (var ch in chaptersWithTracks)
+    {
+        var scales = await scaleDetector.AnalyzeAsync(ChapterHarmonicStems(ch));
+        log.Info($"    [{ch.Index}] {FormatScales(scales)}");
+        chaptersWithScales.Add(ch with { Scales = scales });
+    }
+
     var manifest = new AnalysisManifest(
         Source: decoded.Source,
         AnalyzedAt: DateTimeOffset.UtcNow,
         AnalyzerVersion: AnalysisManifest.CurrentVersion,
-        Chapters: chaptersWithTracks);
+        Chapters: chaptersWithScales)
+    {
+        Scales = songScales,
+    };
     var manifestPath = Path.Combine(sidecar, "manifest.json");
     await new ManifestWriter(log).WriteAsync(manifest, manifestPath);
     return 0;
@@ -161,6 +178,37 @@ static int Unknown(string command)
     Console.Error.WriteLine($"Unknown command: {command}");
     PrintHelp();
     return 2;
+}
+
+static string FormatScales(IReadOnlyList<ScaleCandidate> scales)
+{
+    if (scales.Count == 0) return "(no candidates)";
+    return string.Join(", ", scales.Select(c =>
+        $"{c.Scale} ({c.Fitness.ToString("F2", CultureInfo.InvariantCulture)})"));
+}
+
+static IReadOnlyList<WaveFile> SongHarmonicStems(StemSet stems)
+{
+    var result = new List<WaveFile>();
+    if (stems.Bass is { } b) result.Add(b);
+    if (stems.Other is { } o) result.Add(o);
+    if (stems.Vocals is { } v) result.Add(v);
+    if (result.Count == 0)
+        throw new InvalidOperationException(
+            $"No harmonic stems (bass/other/vocals) from model '{stems.Model}'.");
+    return result;
+}
+
+static IReadOnlyList<WaveFile> ChapterHarmonicStems(Chapter chapter)
+{
+    var result = chapter.Tracks
+        .Where(t => t.Stem is "bass" or "other" or "vocals")
+        .Select(t => t.Wave)
+        .ToList();
+    if (result.Count == 0)
+        throw new InvalidOperationException(
+            $"Chapter {chapter.Index} has no harmonic stems (bass/other/vocals).");
+    return result;
 }
 
 static void PrintReports(IReadOnlyList<ToolReport> reports, IConsoleLogger log)

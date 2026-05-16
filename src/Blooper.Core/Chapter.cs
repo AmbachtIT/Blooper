@@ -6,4 +6,7 @@ public sealed record Chapter(
     TimeSpan End,
     double Bpm,
     IReadOnlyList<Measure> Measures,
-    IReadOnlyList<Track> Tracks);
+    IReadOnlyList<Track> Tracks)
+{
+    public IReadOnlyList<ScaleCandidate> Scales { get; init; } = [];
+}
