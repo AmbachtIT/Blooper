@@ -11,12 +11,14 @@ public sealed class PerChapterSeparator
     private readonly IConsoleLogger _log;
     private readonly StemSeparator _stems;
     private readonly HpssSplitter _hpss;
+    private readonly RepetSplitter _repet;
 
     public PerChapterSeparator(IConsoleLogger log)
     {
         _log = log;
         _stems = new StemSeparator(log);
         _hpss = new HpssSplitter(log);
+        _repet = new RepetSplitter(log);
         EnvironmentRefresh.RefreshPath();
     }
 
@@ -26,6 +28,8 @@ public sealed class PerChapterSeparator
         string sidecarDir,
         string model = StemSeparator.DefaultModel,
         double hpssMargin = HpssSplitter.DefaultMargin,
+        double repetMarginBackground = RepetSplitter.DefaultMarginBackground,
+        double repetMarginForeground = RepetSplitter.DefaultMarginForeground,
         CancellationToken ct = default)
     {
         var result = new List<Chapter>(chapters.Count);
@@ -50,6 +54,14 @@ public sealed class PerChapterSeparator
                 var hpss = await _hpss.SplitAsync(otherStem, hpssDir, hpssMargin, hpssMargin, ct);
                 tracks.Add(new Track("other_harmonic", hpss.Harmonic));
                 tracks.Add(new Track("other_percussive", hpss.Percussive));
+
+                var repetDir = Path.Combine(stemsDir, "repet");
+                var repet = await _repet.SplitAsync(
+                    otherStem, repetDir,
+                    repetMarginBackground, repetMarginForeground,
+                    ct: ct);
+                tracks.Add(new Track("other_background", repet.Background));
+                tracks.Add(new Track("other_foreground", repet.Foreground));
             }
 
             result.Add(chapter with { Tracks = tracks });

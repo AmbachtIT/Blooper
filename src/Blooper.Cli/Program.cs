@@ -40,6 +40,8 @@ static async Task<int> RunAnalyzeAsync(string[] args, IConsoleLogger log)
 
     var model = StemSeparator.DefaultModel;
     var hpssMargin = HpssSplitter.DefaultMargin;
+    var repetMarginBg = RepetSplitter.DefaultMarginBackground;
+    var repetMarginFg = RepetSplitter.DefaultMarginForeground;
     for (var i = 2; i < args.Length; i++)
     {
         if ((args[i] == "--model" || args[i] == "-m") && i + 1 < args.Length)
@@ -48,10 +50,25 @@ static async Task<int> RunAnalyzeAsync(string[] args, IConsoleLogger log)
         }
         else if (args[i] == "--hpss-margin" && i + 1 < args.Length)
         {
-            if (!double.TryParse(args[++i], NumberStyles.Float, CultureInfo.InvariantCulture, out hpssMargin)
-                || hpssMargin <= 0)
+            if (!TryParsePositive(args[++i], out hpssMargin))
             {
                 log.Error($"Invalid --hpss-margin value: {args[i]} (expected a positive number).");
+                return 2;
+            }
+        }
+        else if (args[i] == "--repet-margin-bg" && i + 1 < args.Length)
+        {
+            if (!TryParsePositive(args[++i], out repetMarginBg))
+            {
+                log.Error($"Invalid --repet-margin-bg value: {args[i]} (expected a positive number).");
+                return 2;
+            }
+        }
+        else if (args[i] == "--repet-margin-fg" && i + 1 < args.Length)
+        {
+            if (!TryParsePositive(args[++i], out repetMarginFg))
+            {
+                log.Error($"Invalid --repet-margin-fg value: {args[i]} (expected a positive number).");
                 return 2;
             }
         }
@@ -61,6 +78,9 @@ static async Task<int> RunAnalyzeAsync(string[] args, IConsoleLogger log)
             return 2;
         }
     }
+
+    static bool TryParsePositive(string s, out double value)
+        => double.TryParse(s, NumberStyles.Float, CultureInfo.InvariantCulture, out value) && value > 0;
 
     log.Info("Checking required tools…");
     var bootstrap = new ToolBootstrap(log);
@@ -72,7 +92,7 @@ static async Task<int> RunAnalyzeAsync(string[] args, IConsoleLogger log)
         return 1;
     }
 
-    log.Info($"Analyzing: {path} (model: {model}, hpss-margin: {hpssMargin.ToString("G", CultureInfo.InvariantCulture)})");
+    log.Info($"Analyzing: {path} (model: {model}, hpss-margin: {hpssMargin.ToString("G", CultureInfo.InvariantCulture)}, repet-margin: bg={repetMarginBg.ToString("G", CultureInfo.InvariantCulture)}/fg={repetMarginFg.ToString("G", CultureInfo.InvariantCulture)})");
     var sidecar = Decoder.GetDefaultSidecarDir(path);
 
     var decoder = new Decoder(log);
@@ -102,7 +122,8 @@ static async Task<int> RunAnalyzeAsync(string[] args, IConsoleLogger log)
         log.Info($"    [{ch.Index}] {ch.Start:c} - {ch.End:c} ({ch.Measures.Count} measures @ {ch.Bpm:F2} BPM)");
 
     var perChapter = new PerChapterSeparator(log);
-    var chaptersWithTracks = await perChapter.SeparateAsync(decoded.Decoded, chapters, sidecar, model, hpssMargin);
+    var chaptersWithTracks = await perChapter.SeparateAsync(
+        decoded.Decoded, chapters, sidecar, model, hpssMargin, repetMarginBg, repetMarginFg);
     foreach (var ch in chaptersWithTracks)
         log.Info($"    [{ch.Index}] tracks: {string.Join(", ", ch.Tracks.Select(t => t.Stem))}");
 
@@ -127,6 +148,9 @@ static int PrintHelp()
             --model <name>                          Demucs model (default: htdemucs_ft). htdemucs_6s adds piano + guitar.
             --hpss-margin <value>                   HPSS margin for the other_harmonic / other_percussive split
                                                     (default: 1.0 = librosa soft mask; higher = more aggressive).
+            --repet-margin-bg <value>               REPET background-mask margin for other_background (default: 2.0).
+            --repet-margin-fg <value>               REPET foreground-mask margin for other_foreground (default: 10.0).
+                                                    Higher margins = stricter separation but more residual loss.
           blooper help                            Show this help
         """);
     return 0;
