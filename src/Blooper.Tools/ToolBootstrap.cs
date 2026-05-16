@@ -18,7 +18,10 @@ public sealed class ToolBootstrap
         var demucs = python.Ok
             ? await EnsureDemucsAsync(ct)
             : new ToolReport("demucs", ToolState.Missing, null, "demucs requires Python; install Python first.");
-        return [ffmpeg, python, demucs];
+        var librosa = python.Ok
+            ? await EnsureLibrosaAsync(ct)
+            : new ToolReport("librosa", ToolState.Missing, null, "librosa requires Python; install Python first.");
+        return [ffmpeg, python, demucs, librosa];
     }
 
     public async Task<ToolReport> EnsureFfmpegAsync(CancellationToken ct = default)
@@ -58,6 +61,35 @@ public sealed class ToolBootstrap
 
         return new ToolReport("python", ToolState.Missing, null,
             "Python not found. Install Python 3.10+ (e.g. `winget install --id=Python.Python.3.13`) and re-run.");
+    }
+
+    public async Task<ToolReport> EnsureLibrosaAsync(CancellationToken ct = default)
+    {
+        var version = await ProbeLibrosaAsync(ct);
+        if (version is not null)
+            return new ToolReport("librosa", ToolState.AlreadyInstalled, version, "librosa is installed.");
+
+        _log.Info("librosa not found. Installing via pip…");
+        var install = await TryRunAsync(
+            "python",
+            ["-m", "pip", "install", "--user", "librosa", "soundfile"],
+            streamOutput: true,
+            ct,
+            _log);
+
+        if (install is null)
+            return new ToolReport("librosa", ToolState.Missing, null,
+                "Could not invoke `python -m pip`. Ensure Python is on PATH.");
+
+        if (!install.Succeeded)
+            return new ToolReport("librosa", ToolState.Missing, null,
+                $"pip install librosa failed (exit {install.ExitCode}). See output above.");
+
+        version = await ProbeLibrosaAsync(ct);
+        return version is not null
+            ? new ToolReport("librosa", ToolState.Installed, version, "librosa installed.")
+            : new ToolReport("librosa", ToolState.Missing, null,
+                "pip reported success but `import librosa` failed. Check pip output.");
     }
 
     public async Task<ToolReport> EnsureDemucsAsync(CancellationToken ct = default)
@@ -103,6 +135,18 @@ public sealed class ToolBootstrap
         if (r is null || !r.Succeeded) return null;
         var combined = (r.Stdout + r.Stderr).Trim();
         return combined.StartsWith("Python ", StringComparison.OrdinalIgnoreCase) ? combined : null;
+    }
+
+    private static async Task<string?> ProbeLibrosaAsync(CancellationToken ct)
+    {
+        var r = await TryRunAsync(
+            "python",
+            ["-c", "import librosa, soundfile; print(librosa.__version__)"],
+            streamOutput: false,
+            ct);
+        if (r is null || !r.Succeeded) return null;
+        var v = r.Stdout.Trim();
+        return string.IsNullOrEmpty(v) ? null : $"librosa {v}";
     }
 
     private static async Task<string?> ProbeDemucsAsync(CancellationToken ct)

@@ -9,6 +9,12 @@
     <InternalsVisibleTo Include="Blooper.Analyzer.Tests" />
   </ItemGroup>
 
+  <ItemGroup>
+    <Content Include="scripts\hpss.py">
+      <CopyToOutputDirectory>PreserveNewest</CopyToOutputDirectory>
+    </Content>
+  </ItemGroup>
+
   <PropertyGroup>
     <TargetFramework>net10.0</TargetFramework>
     <ImplicitUsings>enable</ImplicitUsings>

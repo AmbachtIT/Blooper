@@ -10,11 +10,13 @@ public sealed class PerChapterSeparator
 
     private readonly IConsoleLogger _log;
     private readonly StemSeparator _stems;
+    private readonly HpssSplitter _hpss;
 
     public PerChapterSeparator(IConsoleLogger log)
     {
         _log = log;
         _stems = new StemSeparator(log);
+        _hpss = new HpssSplitter(log);
         EnvironmentRefresh.RefreshPath();
     }
 
@@ -23,6 +25,7 @@ public sealed class PerChapterSeparator
         IReadOnlyList<Chapter> chapters,
         string sidecarDir,
         string model = StemSeparator.DefaultModel,
+        double hpssMargin = HpssSplitter.DefaultMargin,
         CancellationToken ct = default)
     {
         var result = new List<Chapter>(chapters.Count);
@@ -40,6 +43,14 @@ public sealed class PerChapterSeparator
                 .OrderBy(kv => kv.Key, StringComparer.OrdinalIgnoreCase)
                 .Select(kv => new Track(kv.Key, kv.Value))
                 .ToList();
+
+            if (stemSet.Other is { } otherStem)
+            {
+                var hpssDir = Path.Combine(stemsDir, "hpss");
+                var hpss = await _hpss.SplitAsync(otherStem, hpssDir, hpssMargin, hpssMargin, ct);
+                tracks.Add(new Track("other_harmonic", hpss.Harmonic));
+                tracks.Add(new Track("other_percussive", hpss.Percussive));
+            }
 
             result.Add(chapter with { Tracks = tracks });
         }

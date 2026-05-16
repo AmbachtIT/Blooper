@@ -1,3 +1,4 @@
+using System.Globalization;
 using Blooper.Analyzer.Pipeline;
 using Blooper.Core;
 using Blooper.Tools;
@@ -26,7 +27,7 @@ static async Task<int> RunAnalyzeAsync(string[] args, IConsoleLogger log)
 {
     if (args.Length < 2)
     {
-        log.Error("Usage: blooper analyze <song-path> [--model <name>]");
+        log.Error("Usage: blooper analyze <song-path> [--model <name>] [--hpss-margin <value>]");
         return 2;
     }
 
@@ -38,11 +39,21 @@ static async Task<int> RunAnalyzeAsync(string[] args, IConsoleLogger log)
     }
 
     var model = StemSeparator.DefaultModel;
+    var hpssMargin = HpssSplitter.DefaultMargin;
     for (var i = 2; i < args.Length; i++)
     {
         if ((args[i] == "--model" || args[i] == "-m") && i + 1 < args.Length)
         {
             model = args[++i];
+        }
+        else if (args[i] == "--hpss-margin" && i + 1 < args.Length)
+        {
+            if (!double.TryParse(args[++i], NumberStyles.Float, CultureInfo.InvariantCulture, out hpssMargin)
+                || hpssMargin <= 0)
+            {
+                log.Error($"Invalid --hpss-margin value: {args[i]} (expected a positive number).");
+                return 2;
+            }
         }
         else
         {
@@ -61,7 +72,7 @@ static async Task<int> RunAnalyzeAsync(string[] args, IConsoleLogger log)
         return 1;
     }
 
-    log.Info($"Analyzing: {path} (model: {model})");
+    log.Info($"Analyzing: {path} (model: {model}, hpss-margin: {hpssMargin.ToString("G", CultureInfo.InvariantCulture)})");
     var sidecar = Decoder.GetDefaultSidecarDir(path);
 
     var decoder = new Decoder(log);
@@ -91,7 +102,7 @@ static async Task<int> RunAnalyzeAsync(string[] args, IConsoleLogger log)
         log.Info($"    [{ch.Index}] {ch.Start:c} - {ch.End:c} ({ch.Measures.Count} measures @ {ch.Bpm:F2} BPM)");
 
     var perChapter = new PerChapterSeparator(log);
-    var chaptersWithTracks = await perChapter.SeparateAsync(decoded.Decoded, chapters, sidecar, model);
+    var chaptersWithTracks = await perChapter.SeparateAsync(decoded.Decoded, chapters, sidecar, model, hpssMargin);
     foreach (var ch in chaptersWithTracks)
         log.Info($"    [{ch.Index}] tracks: {string.Join(", ", ch.Tracks.Select(t => t.Stem))}");
 
@@ -111,9 +122,11 @@ static int PrintHelp()
         blooper - analyze a song into chapters and tracks
 
         Usage:
-          blooper bootstrap                       Check / install required tools (ffmpeg, python, demucs)
-          blooper analyze <path> [--model <name>] Analyze an MP3 or WAV. Default model: htdemucs (4 stems).
-                                                   htdemucs_6s adds piano + guitar (slower).
+          blooper bootstrap                       Check / install required tools (ffmpeg, python, demucs, librosa)
+          blooper analyze <path> [options]        Analyze an MP3 or WAV.
+            --model <name>                          Demucs model (default: htdemucs_ft). htdemucs_6s adds piano + guitar.
+            --hpss-margin <value>                   HPSS margin for the other_harmonic / other_percussive split
+                                                    (default: 1.0 = librosa soft mask; higher = more aggressive).
           blooper help                            Show this help
         """);
     return 0;

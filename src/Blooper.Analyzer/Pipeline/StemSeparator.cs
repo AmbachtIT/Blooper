@@ -5,7 +5,7 @@ namespace Blooper.Analyzer.Pipeline;
 
 public sealed class StemSeparator
 {
-    public const string DefaultModel = "htdemucs";
+    public const string DefaultModel = "htdemucs_ft";
 
     private readonly IConsoleLogger _log;
 
