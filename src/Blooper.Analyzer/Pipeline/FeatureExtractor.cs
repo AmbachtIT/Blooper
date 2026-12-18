@@ -12,16 +12,22 @@ public sealed record BeatFeatures(
     IReadOnlyDictionary<string, double[]> StemRmsDb,
     double TuningSemitones)
 {
+    /// <summary>
+    /// Per stem (drums, bass, other), per beat, onset strength at each of the four
+    /// 16th-note positions, relative to the stem's 95th percentile (about 1 = a clear hit).
+    /// </summary>
+    public IReadOnlyDictionary<string, double[][]> Onsets16 { get; init; } = new Dictionary<string, double[][]>();
+
     public int Count => BeatTimes.Count;
 
-    /// <summary>Loudness of the harmonic stems (bass + other) per beat, in dB.</summary>
+    /// <summary>Loudness of the harmonic stems (bass, other, guitar, piano) per beat, in dB.</summary>
     public double[] HarmonicRmsDb()
     {
         var result = new double[Count];
         for (var i = 0; i < Count; i++)
         {
             double power = 0;
-            foreach (var name in new[] { "bass", "other" })
+            foreach (var name in StemSet.HarmonicStemNames)
                 if (StemRmsDb.TryGetValue(name, out var db)) power += Math.Pow(10, db[i] / 10);
             result[i] = 10 * Math.Log10(power + 1e-12);
         }
@@ -38,12 +44,20 @@ public sealed record BeatFeatures(
         foreach (var p in root.GetProperty("stem_rms_db").EnumerateObject())
             stems[p.Name] = Row(p.Value);
 
+        var onsets = new Dictionary<string, double[][]>(StringComparer.OrdinalIgnoreCase);
+        if (root.TryGetProperty("onsets16", out var o))
+            foreach (var p in o.EnumerateObject())
+                onsets[p.Name] = p.Value.EnumerateArray().Select(Row).ToArray();
+
         return new BeatFeatures(
             Row(root.GetProperty("beat_times")),
             root.GetProperty("chroma").EnumerateArray().Select(Row).ToList(),
             root.GetProperty("mfcc").EnumerateArray().Select(Row).ToList(),
             stems,
-            root.GetProperty("tuning").GetDouble());
+            root.GetProperty("tuning").GetDouble())
+        {
+            Onsets16 = onsets,
+        };
     }
 }
 
@@ -61,12 +75,14 @@ public sealed class FeatureExtractor
     {
         var inputs = new[] { mix.Path, beatsJson }.Concat(stems.Stems.Values.Select(s => s.Path));
         var cached = File.Exists(outputPath)
-            && inputs.All(p => File.GetLastWriteTimeUtc(outputPath) >= File.GetLastWriteTimeUtc(p));
+            && inputs.All(p => File.GetLastWriteTimeUtc(outputPath) >= File.GetLastWriteTimeUtc(p))
+            && (await File.ReadAllTextAsync(outputPath, ct)).Contains("\"onsets16\"", StringComparison.Ordinal);
 
         if (!cached)
         {
             _log.Info("Extracting beat-synchronous features (chroma, MFCC, stem loudness)…");
-            var harmonic = new[] { stems.Bass, stems.Other }.OfType<WaveFile>().Select(w => w.Path).ToList();
+            var harmonic = StemSet.HarmonicStemNames
+                .Select(n => stems.Stems.GetValueOrDefault(n)).OfType<WaveFile>().Select(w => w.Path).ToList();
             if (harmonic.Count == 0)
                 throw new InvalidOperationException("Feature extraction needs a bass or other stem.");
 
@@ -75,7 +91,7 @@ public sealed class FeatureExtractor
                 [
                     "--mix", mix.Path,
                     "--harmonic", .. harmonic,
-                    "--stem", .. stems.Stems.Select(kv => $"{kv.Key}={kv.Value.Path}"),
+                    "--stem", .. stems.Stems.Where(kv => !StemSet.IsDrumPart(kv.Key)).Select(kv => $"{kv.Key}={kv.Value.Path}"),
                     "--beats", beatsJson,
                     "--out", outputPath,
                 ],

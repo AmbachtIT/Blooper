@@ -1,7 +1,9 @@
 """Beat and downbeat tracking via beat_this (Foscarin et al., ISMIR 2024).
 
 Runs on the full mix (beat_this is trained on mixes, not drum stems) and writes
-JSON: {"beats": [seconds...], "downbeats": [seconds...], "device": "..."}.
+JSON: {"beats": [seconds...], "downbeats": [seconds...], "device": "...",
+"beat_confidence": p, "downbeat_confidence": p}, where p is the network's mean
+probability (sigmoid of its frame logits) at the chosen beats / downbeats.
 """
 
 import argparse
@@ -10,7 +12,23 @@ import sys
 
 import soundfile as sf
 import torch
-from beat_this.inference import Audio2Beats
+from beat_this.inference import Audio2Beats, Audio2Frames
+
+FPS = 50  # beat_this frame rate
+
+
+def confidence(logits, times):
+    """Mean peak probability within one frame of each chosen time."""
+    if len(times) == 0:
+        return 0.0
+    probs = torch.sigmoid(logits.float()).cpu().numpy().ravel()
+    peaks = []
+    for t in times:
+        i = int(round(t * FPS))
+        window = probs[max(0, i - 1): i + 2]
+        if len(window):
+            peaks.append(float(window.max()))
+    return float(sum(peaks) / len(peaks)) if peaks else 0.0
 
 
 def main(argv):
@@ -25,13 +43,16 @@ def main(argv):
     # dbn=False: the transformer's own peak picking; the DBN needs madmom and is
     # not better on modern material according to the beat_this paper.
     tracker = Audio2Beats(checkpoint_path=args.checkpoint, device=device, dbn=False)
-    beats, downbeats = tracker(audio, sr)
+    beat_logits, downbeat_logits = Audio2Frames.__call__(tracker, audio, sr)
+    beats, downbeats = tracker.frames2beats(beat_logits, downbeat_logits)
 
     with open(args.output, "w", encoding="utf-8") as f:
         json.dump({
             "beats": [float(b) for b in beats],
             "downbeats": [float(d) for d in downbeats],
             "device": device,
+            "beat_confidence": confidence(beat_logits, beats),
+            "downbeat_confidence": confidence(downbeat_logits, downbeats),
         }, f)
     return 0
 

@@ -41,6 +41,8 @@ static async Task<int> RunAnalyzeAsync(string[] args, IConsoleLogger log)
 
     var vocalModel = StemSeparator.DefaultVocalModel;
     var instrumentModel = StemSeparator.DefaultInstrumentModel;
+    string? drumModel = StemSeparator.DefaultDrumModel;
+    var silenceDb = ChapterStemSlicer.DefaultSilenceDb;
     var hpssMargin = HpssSplitter.DefaultMargin;
     var repetMarginBg = RepetSplitter.DefaultMarginBackground;
     var repetMarginFg = RepetSplitter.DefaultMarginForeground;
@@ -60,6 +62,19 @@ static async Task<int> RunAnalyzeAsync(string[] args, IConsoleLogger log)
         else if (args[i] == "--vocal-model" && i + 1 < args.Length)
         {
             vocalModel = args[++i];
+        }
+        else if (args[i] == "--drum-model" && i + 1 < args.Length)
+        {
+            var name = args[++i];
+            drumModel = name.Equals("none", StringComparison.OrdinalIgnoreCase) ? null : name;
+        }
+        else if (args[i] == "--silence-db" && i + 1 < args.Length)
+        {
+            if (!TryParsePositive(args[++i], out silenceDb))
+            {
+                log.Error("--silence-db must be a positive number.");
+                return 2;
+            }
         }
         else if (args[i] == "--hpss-margin" && i + 1 < args.Length)
         {
@@ -116,7 +131,7 @@ static async Task<int> RunAnalyzeAsync(string[] args, IConsoleLogger log)
     var grid = await new MeasureDetector(log).DetectAsync(decoded.Decoded, sidecar);
 
     var stems = await new StemSeparator(log).SeparateAsync(
-        decoded.Decoded, Path.Combine(sidecar, "stems-full"), vocalModel, instrumentModel);
+        decoded.Decoded, Path.Combine(sidecar, "stems-full"), vocalModel, instrumentModel, drumModel);
     log.Info($"  {(stems.FromCache ? "cached" : "separated")} ({stems.Model}): {string.Join(", ", stems.Stems.Keys.Order())}");
 
     var features = await new FeatureExtractor(log).ExtractAsync(
@@ -126,11 +141,13 @@ static async Task<int> RunAnalyzeAsync(string[] args, IConsoleLogger log)
     var songScales = ScaleDetector.Analyze(features);
     log.Info($"  song scale: {FormatScales(songScales)} (tuning {tuningCents:+0;-0} cents)");
 
-    var chords = ChordDetector.Detect(features);
+    var chordAnalysis = ChordDetector.Analyze(features);
+    var chords = chordAnalysis.Spans;
     log.Info($"  chords: {chords.Count(c => c.Label != ChordDetector.NoChord)} chord spans");
 
     var fingerprints = MeasureFingerprinter.Fingerprint(features, grid.Measures);
-    var chapters = new ChapterSegmenter(log).Segment(grid.Measures, fingerprints);
+    var segmenter = new ChapterSegmenter(log);
+    var chapters = segmenter.Segment(grid.Measures, fingerprints);
     log.Info($"  chapters: {chapters.Count}");
 
     var annotated = chapters.Select(ch => ch with
@@ -142,8 +159,18 @@ static async Task<int> RunAnalyzeAsync(string[] args, IConsoleLogger log)
         log.Info($"    [{ch.Index}] {ch.Label} {ch.Start:mm\\:ss\\.f}-{ch.End:mm\\:ss\\.f} {ch.Measures.Count,3} measures " +
                  $"@ {ch.Bpm:F1} BPM, {FormatScales(ch.Scales.Take(1).ToList())}; {FormatChords(ch)}");
 
-    var withTracks = await new ChapterStemSlicer(log).SliceAsync(
-        decoded.Decoded, stems, annotated, sidecar, hpssMargin, repetMarginBg, repetMarginFg);
+    var sliced = await new ChapterStemSlicer(log).SliceAsync(
+        decoded.Decoded, stems, annotated, sidecar, hpssMargin, repetMarginBg, repetMarginFg, silenceDb);
+    // Rhythmic complexity counts only the stems that actually play in the chapter.
+    var withTracks = sliced.Select(ch => ch with
+    {
+        Complexity = SongAssessor.AssessSection(
+            features, chordAnalysis, songScales.FirstOrDefault(),
+            ch.Measures.SelectMany(m => MeasureFingerprinter.BeatIndices(features, m)).ToList(),
+            grid.BeatsPerMeasure, ch.Bpm, ch.Tracks.Select(t => t.Stem).ToHashSet()),
+    }).ToList();
+    var (songStems, silentSongStems) = StemTracks(decoded.Decoded, stems, silenceDb);
+    if (silentSongStems.Count > 0) log.Info($"  silent in the whole song, no track: {string.Join(", ", silentSongStems)}");
 
     var manifest = new AnalysisManifest(
         Source: decoded.Source,
@@ -158,7 +185,15 @@ static async Task<int> RunAnalyzeAsync(string[] args, IConsoleLogger log)
     var lyrics = await ResolveLyricsAsync(
         lyricsOptions with { FilePath = lyricsOptions.FilePath ?? LyricsReader.FindNextTo(path) },
         stems.Vocals, sidecar, log);
-    manifest = WithLyrics(manifest with { Stems = StemTracks(stems) }, lyrics);
+    manifest = WithLyrics(manifest with
+    {
+        Stems = songStems,
+        SilentStems = silentSongStems,
+        Complexity = SongAssessor.AssessSong(features, chordAnalysis, songScales.FirstOrDefault(), grid, withTracks, null,
+            songStems.Select(t => t.Stem).ToHashSet()),
+        Confidence = SongAssessor.AssessConfidence(grid, stems, songScales, chordAnalysis, segmenter.LastDiagnostics, null),
+    }, lyrics);
+    LogAssessment(manifest, log);
     var manifestPath = Path.Combine(sidecar, "manifest.json");
     await new ManifestWriter(log).WriteAsync(manifest, manifestPath);
     return 0;
@@ -212,6 +247,7 @@ static async Task<int> RunLyricsAsync(string[] args, IConsoleLogger log)
 
     var lyrics = await ResolveLyricsAsync(options, vocalsTrack?.Wave, sidecar, log);
     manifest = WithLyrics(manifest, lyrics);
+    LogAssessment(manifest, log);
     await new ManifestWriter(log).WriteAsync(manifest, manifestPath);
     return 0;
 }
@@ -294,8 +330,19 @@ static async Task<Lyrics?> ResolveLyricsAsync(LyricsOptions options, WaveFile? v
     return transcribed;
 }
 
-static IReadOnlyList<Track> StemTracks(StemSet stems)
-    => stems.Stems.OrderBy(kv => kv.Key, StringComparer.OrdinalIgnoreCase).Select(kv => new Track(kv.Key, kv.Value)).ToList();
+static (IReadOnlyList<Track> Tracks, IReadOnlyList<string> Silent) StemTracks(WaveFile mix, StemSet stems, double silenceDb)
+{
+    var mixDb = WavLevel.PeakWindowDb(mix.Path);
+    var tracks = new List<Track>();
+    var silent = new List<string>();
+    foreach (var (name, wave) in stems.Stems.OrderBy(kv => kv.Key, StringComparer.OrdinalIgnoreCase))
+    {
+        var level = WavLevel.PeakWindowDb(wave.Path) - mixDb;
+        if (level < -silenceDb) silent.Add(name);
+        else tracks.Add(new Track(name, wave) { LevelDb = Math.Round(level, 1) });
+    }
+    return (tracks, silent);
+}
 
 static AnalysisManifest WithLyrics(AnalysisManifest manifest, Lyrics? lyrics)
 {
@@ -303,7 +350,25 @@ static AnalysisManifest WithLyrics(AnalysisManifest manifest, Lyrics? lyrics)
     {
         Lyrics = LyricsReader.ForChapter(lyrics, ch, isFirst: i == 0, isLast: i == manifest.Chapters.Count - 1),
     }).ToList();
-    return manifest with { Lyrics = lyrics, Chapters = chapters };
+    return manifest with
+    {
+        Lyrics = lyrics,
+        Chapters = chapters,
+        Complexity = manifest.Complexity is { } c ? SongAssessor.WithLyrics(c, lyrics) : null,
+        Confidence = manifest.Confidence is { } f ? SongAssessor.WithLyrics(f, lyrics) : null,
+    };
+}
+
+static void LogAssessment(AnalysisManifest manifest, IConsoleLogger log)
+{
+    static string F(double? x) => x is { } v ? v.ToString("F2", CultureInfo.InvariantCulture) : "-";
+    if (manifest.Complexity is { } c)
+        log.Info($"  complexity: {F(c.Overall)} (harmonic {F(c.Harmonic)}, rhythmic {F(c.Rhythmic)}, " +
+                 $"structural {F(c.Structural)}, lyrical {F(c.Lyrical)})");
+    if (manifest.Confidence is { } conf)
+        log.Info($"  confidence: {F(conf.Overall)} (" +
+                 string.Join(", ", conf.Components.Select(kv => $"{kv.Key} {F(kv.Value.Score)}")) +
+                 $"; weakest: {conf.Weakest})");
 }
 
 static int PrintHelp()
@@ -317,8 +382,13 @@ static int PrintHelp()
           blooper analyze <path> [options]        Analyze an MP3 or WAV.
             --vocal-model <name>                    Vocal separation model (default: BS-RoFormer,
                                                     model_bs_roformer_ep_317_sdr_12.9755.ckpt).
-            --model <name>                          Instrument model for drums/bass/other (default: htdemucs_ft).
-                                                    htdemucs_6s adds piano + guitar.
+            --model <name>                          Instrument model (default: bs_roformer_sw = BS-Roformer SW:
+                                                    drums, bass, guitar, piano, other). htdemucs_ft gives only
+                                                    drums/bass/other; htdemucs_6s is the older 6-stem model.
+            --drum-model <name|none>                Splits drums into kick/snare/toms/hh/ride/crash
+                                                    (default: drumsep = MDX23C DrumSep; none = skip).
+            --silence-db <value>                    A stem more than this many dB below the mix (loudest 50 ms)
+                                                    gets no track, per chapter and for the song (default: 40).
             --hpss-margin <value>                   HPSS margin for the other_harmonic / other_percussive split
                                                     (default: 1.0 = librosa soft mask; higher = more aggressive).
             --repet-margin-bg <value>               REPET background-mask margin for other_background (default: 2.0).

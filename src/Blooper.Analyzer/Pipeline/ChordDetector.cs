@@ -2,6 +2,10 @@ using Blooper.Core;
 
 namespace Blooper.Analyzer.Pipeline;
 
+/// <param name="BeatLabels">The chord on each beat ("N" = no chord).</param>
+/// <param name="BeatFit">Cosine similarity between each beat's chroma and its chord's template (NaN for "N").</param>
+public sealed record ChordAnalysis(IReadOnlyList<ChordSpan> Spans, IReadOnlyList<string> BeatLabels, IReadOnlyList<double> BeatFit);
+
 /// <summary>
 /// Beat-level chord recognition: major/minor triad templates matched against the
 /// beat-synchronous chroma, smoothed with Viterbi decoding so a chord only changes
@@ -29,9 +33,15 @@ public static class ChordDetector
         BeatFeatures features,
         double changePenalty = DefaultChangePenalty,
         double silenceDb = DefaultSilenceDb)
+        => Analyze(features, changePenalty, silenceDb).Spans;
+
+    public static ChordAnalysis Analyze(
+        BeatFeatures features,
+        double changePenalty = DefaultChangePenalty,
+        double silenceDb = DefaultSilenceDb)
     {
         var n = features.Count;
-        if (n == 0) return [];
+        if (n == 0) return new ChordAnalysis([], [], []);
 
         var loudness = features.HarmonicRmsDb();
         var silent = loudness.Max() - silenceDb;
@@ -52,6 +62,7 @@ public static class ChordDetector
         var path = Viterbi(emission, changePenalty);
 
         var labels = path.Select(s => s == noChord ? NoChord : Templates[s].Label).ToArray();
+        var fit = path.Select((s, i) => s == noChord ? double.NaN : emission[i][s]).ToArray();
         var period = MeasureDetector.Median(Enumerable.Range(1, n - 1)
             .Select(i => features.BeatTimes[i] - features.BeatTimes[i - 1]));
         var spans = new List<ChordSpan>();
@@ -64,7 +75,7 @@ public static class ChordDetector
                 TimeSpan.FromSeconds(features.BeatTimes[startBeat]), TimeSpan.FromSeconds(end), labels[startBeat]));
             startBeat = i;
         }
-        return spans;
+        return new ChordAnalysis(spans, labels, fit);
     }
 
     /// <summary>The spans overlapping [start, end), clipped to that range.</summary>

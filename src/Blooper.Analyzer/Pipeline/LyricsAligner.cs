@@ -42,10 +42,12 @@ public static class LyricsAligner
         // Times per token: matched tokens take the recognized word's times.
         var start = new double?[tokens.Count];
         var end = new double?[tokens.Count];
+        var probability = new double?[tokens.Count];
         foreach (var (i, j) in pairs)
         {
             start[i] = recognized[j].Word.Start;
             end[i] = recognized[j].Word.End;
+            probability[i] = recognized[j].Word.Probability;
         }
         Interpolate(start, end, tokens.Select(t => t.Line).ToArray());
 
@@ -60,7 +62,10 @@ public static class LyricsAligner
                 continue;
             }
             var words = timed.Count == idx.Count
-                ? idx.Select(i => new LyricWord(tokens[i].Text, Seconds(start[i]!.Value), Seconds(end[i]!.Value))).ToList()
+                ? idx.Select(i => new LyricWord(tokens[i].Text, Seconds(start[i]!.Value), Seconds(end[i]!.Value))
+                {
+                    Probability = probability[i],
+                }).ToList()
                 : [];
             lines.Add(lyrics.Lines[l] with
             {
@@ -77,6 +82,7 @@ public static class LyricsAligner
             aligned with
             {
                 Origin = LyricsOrigin.FileAligned,
+                MatchedFraction = fraction,
                 RecognitionModel = transcript.Model,
                 Language = transcript.Language,
             },

@@ -39,9 +39,16 @@ public class ChapterStemSlicerTests : IDisposable
         Assert.Equal(2, result.Count);
         foreach (var ch in result)
         {
-            Assert.Equal(
-                ["bass", "drums", "other", "vocals", "other_harmonic", "other_percussive", "other_background", "other_foreground"],
-                ch.Tracks.Select(t => t.Stem));
+            // Every stem is either a track or listed as silent (a drum loop has no singing).
+            var stemTracks = ch.Tracks.Where(t => t.LevelDb is not null).Select(t => t.Stem).ToList();
+            Assert.Equal(stems.Stems.Keys.Order(), stemTracks.Concat(ch.SilentStems).Order());
+            Assert.Contains("drums", stemTracks);
+            Assert.Contains(stemTracks, s => s.StartsWith("drums_"));
+            Assert.All(ch.Tracks.Where(t => t.LevelDb is not null), t => Assert.InRange(t.LevelDb!.Value, -40, 12));
+            if (stemTracks.Contains("other"))
+                Assert.Equal(
+                    ["other_harmonic", "other_percussive", "other_background", "other_foreground"],
+                    ch.Tracks.Where(t => t.LevelDb is null).Select(t => t.Stem));
             foreach (var t in ch.Tracks)
             {
                 Assert.True(File.Exists(t.Wave.Path), $"Missing: {t.Wave.Path}");

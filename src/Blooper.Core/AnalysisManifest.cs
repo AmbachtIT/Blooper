@@ -6,7 +6,7 @@ public sealed record AnalysisManifest(
     string AnalyzerVersion,
     IReadOnlyList<Chapter> Chapters)
 {
-    public const string CurrentVersion = "0.4.0";
+    public const string CurrentVersion = "0.5.0";
     public IReadOnlyList<ScaleCandidate> Scales { get; init; } = [];
 
     /// <summary>Deviation of the song's tuning from A4 = 440 Hz, in cents.</summary>
@@ -20,4 +20,11 @@ public sealed record AnalysisManifest(
 
     /// <summary>The song's lyrics, from a lyrics file and/or speech recognition; null if none.</summary>
     public Lyrics? Lyrics { get; init; }
+
+    /// <summary>Stems left out of <see cref="Stems"/> because they are (near-)silent in the whole song.</summary>
+    public IReadOnlyList<string> SilentStems { get; init; } = [];
+
+    public Complexity? Complexity { get; init; }
+
+    public Confidence? Confidence { get; init; }
 }

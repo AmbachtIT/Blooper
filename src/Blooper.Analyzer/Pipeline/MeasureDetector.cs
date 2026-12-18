@@ -24,7 +24,8 @@ public sealed class MeasureDetector
     public async Task<MeasureGrid> DetectAsync(WaveFile mix, string sidecarDir, CancellationToken ct = default)
     {
         var beatsPath = BeatsJsonPath(sidecarDir);
-        if (File.Exists(beatsPath) && File.GetLastWriteTimeUtc(beatsPath) >= File.GetLastWriteTimeUtc(mix.Path))
+        if (File.Exists(beatsPath) && File.GetLastWriteTimeUtc(beatsPath) >= File.GetLastWriteTimeUtc(mix.Path)
+            && (await File.ReadAllTextAsync(beatsPath, ct)).Contains("\"beat_confidence\"", StringComparison.Ordinal))
         {
             _log.Info($"Using cached beats: {beatsPath}");
         }
@@ -38,7 +39,13 @@ public sealed class MeasureDetector
         var beats = doc.RootElement.GetProperty("beats").EnumerateArray().Select(e => e.GetDouble()).ToArray();
         var downbeats = doc.RootElement.GetProperty("downbeats").EnumerateArray().Select(e => e.GetDouble()).ToArray();
 
-        var grid = BuildGrid(beats, downbeats, mix.Duration.TotalSeconds);
+        static double? Optional(JsonElement root, string name)
+            => root.TryGetProperty(name, out var v) && v.ValueKind == JsonValueKind.Number ? v.GetDouble() : null;
+        var grid = BuildGrid(beats, downbeats, mix.Duration.TotalSeconds) with
+        {
+            BeatConfidence = Optional(doc.RootElement, "beat_confidence"),
+            DownbeatConfidence = Optional(doc.RootElement, "downbeat_confidence"),
+        };
         _log.Info($"  {beats.Length} beats, {downbeats.Length} downbeats, {grid.Measures.Count} measures " +
                   $"of {grid.BeatsPerMeasure} beats, median {grid.Bpm:F2} BPM " +
                   $"(range {grid.Measures.Min(m => m.Bpm):F1}-{grid.Measures.Max(m => m.Bpm):F1})");
@@ -64,6 +71,7 @@ public sealed class MeasureDetector
         if (downIdx.Count == 0) downIdx.Add(0);
 
         var beatsPerMeasure = ModeBeatsPerMeasure(downIdx, beats.Length);
+        var assumedFourFour = false;
 
         // Without harmonic cues (e.g. a bare drum loop repeating every two beats) the
         // tracker can put a downbeat on every half bar. Popular music is overwhelmingly
@@ -73,6 +81,7 @@ public sealed class MeasureDetector
             var stride = 4 / beatsPerMeasure;
             downIdx = downIdx.Where((_, i) => i % stride == 0).ToList();
             beatsPerMeasure = ModeBeatsPerMeasure(downIdx, beats.Length);
+            assumedFourFour = true;
         }
 
         var medianPeriod = Median(Enumerable.Range(1, beats.Length - 1).Select(i => beats[i] - beats[i - 1]));
@@ -109,11 +118,16 @@ public sealed class MeasureDetector
         if (measures.Count == 0)
             throw new InvalidOperationException("No complete measures found.");
 
+        var bars = Enumerable.Range(0, Math.Max(0, downIdx.Count - 1)).Select(i => downIdx[i + 1] - downIdx[i]).ToList();
         return new MeasureGrid(
             Median(measures.Select(m => m.Bpm)),
             beatsPerMeasure,
             beats.Select(TimeSpan.FromSeconds).ToList(),
-            measures);
+            measures)
+        {
+            BarConsistency = bars.Count == 0 ? 1.0 : bars.Count(b => b == beatsPerMeasure) / (double)bars.Count,
+            AssumedFourFour = assumedFourFour,
+        };
     }
 
     private static int ModeBeatsPerMeasure(IReadOnlyList<int> downIdx, int beatCount)

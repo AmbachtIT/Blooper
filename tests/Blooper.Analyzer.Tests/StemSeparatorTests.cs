@@ -30,7 +30,12 @@ public class StemSeparatorTests : IDisposable
         var stems = await separator.SeparateAsync(decoded.Decoded, stemsDir);
 
         Assert.False(stems.FromCache);
-        Assert.Equal(StemSeparator.Describe(StemSeparator.DefaultVocalModel, StemSeparator.DefaultInstrumentModel), stems.Model);
+        Assert.Equal(StemSeparator.Describe(
+            StemSeparator.DefaultVocalModel, StemSeparator.DefaultInstrumentModel, StemSeparator.DefaultDrumModel), stems.Model);
+        Assert.Equal(
+            ["drums_crash", "drums_hh", "drums_kick", "drums_ride", "drums_snare", "drums_toms"],
+            stems.Stems.Keys.Where(StemSet.IsDrumPart).Order());
+        Assert.NotNull(stems.DrumUnassignedRatio);
         Assert.Contains("drums", stems.Stems.Keys);
         Assert.Contains("bass", stems.Stems.Keys);
         Assert.Contains("vocals", stems.Stems.Keys);

@@ -18,6 +18,9 @@ public sealed record Lyrics(string SourcePath, IReadOnlyList<LyricLine> Lines)
     /// <summary>Language code (e.g. "en") detected by speech recognition, if any.</summary>
     public string? Language { get; init; }
 
+    /// <summary>For aligned lyrics: share of the file's words matched to recognized words.</summary>
+    public double? MatchedFraction { get; init; }
+
     /// <summary>Tags from the LRC header, e.g. "ar" (artist), "ti" (title), "al" (album).</summary>
     public IReadOnlyDictionary<string, string> Tags { get; init; } = new Dictionary<string, string>();
 
@@ -35,7 +38,11 @@ public sealed record LyricLine(string Text, TimeSpan? Start, TimeSpan? End)
     public IReadOnlyList<LyricWord> Words { get; init; } = [];
 }
 
-public sealed record LyricWord(string Text, TimeSpan Start, TimeSpan? End);
+public sealed record LyricWord(string Text, TimeSpan Start, TimeSpan? End)
+{
+    /// <summary>Speech recognition's probability for this word; null if not recognized.</summary>
+    public double? Probability { get; init; }
+}
 
 [JsonConverter(typeof(JsonStringEnumConverter<LyricsOrigin>))]
 public enum LyricsOrigin

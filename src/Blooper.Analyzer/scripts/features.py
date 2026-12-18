@@ -5,6 +5,8 @@ period) this computes:
   - chroma: 12-bin constant-Q chroma of the harmonic stems, tuning-corrected
   - mfcc:   13 MFCCs of the full mix (timbre)
   - stem_rms_db: per-stem loudness in dB (which instruments are playing)
+  - onsets16: per stem, 4 values per beat (one per 16th note): the strongest onset
+    near that 16th position, divided by the stem's 95th-percentile onset strength
 
 Writes JSON consumed by Blooper.Analyzer.
 """
@@ -44,6 +46,26 @@ def sync(feature, frames, aggregate):
     return out
 
 
+def sixteenths(env, beats):
+    """Per beat, the peak onset strength around each of its four 16th positions."""
+    beats = np.asarray(beats, dtype=float)
+    period = float(np.median(np.diff(beats)))
+    ref = float(np.percentile(env, 95)) or 1.0
+    rows = []
+    for i, b in enumerate(beats):
+        nxt = beats[i + 1] if i + 1 < len(beats) else b + period
+        step = (nxt - b) / 4
+        row = []
+        for k in range(4):
+            t = b + k * step
+            a = librosa.time_to_frames(t - step / 2, sr=SR, hop_length=HOP)
+            z = librosa.time_to_frames(t + step / 2, sr=SR, hop_length=HOP)
+            seg = env[max(0, a): max(a + 1, z)]
+            row.append(float(seg.max() / ref) if len(seg) else 0.0)
+        rows.append(row)
+    return rows
+
+
 def main(argv):
     parser = argparse.ArgumentParser(description="Beat-synchronous features.")
     parser.add_argument("--mix", required=True)
@@ -79,11 +101,15 @@ def main(argv):
         "mfcc": sync(mfcc[:, :n], frames, np.mean).T.tolist(),
         "stem_rms_db": {},
     }
+    result["onsets16"] = {}
     for spec in args.stem:
         name, path = spec.split("=", 1)
-        rms = librosa.feature.rms(y=load_mono(path), hop_length=HOP)[:, :n]
+        y = load_mono(path)
+        rms = librosa.feature.rms(y=y, hop_length=HOP)[:, :n]
         db = librosa.amplitude_to_db(sync(rms, frames, np.mean)[0], ref=1.0)
         result["stem_rms_db"][name] = [float(x) for x in db]
+        if name != "vocals":
+            result["onsets16"][name] = sixteenths(librosa.onset.onset_strength(y=y, sr=SR, hop_length=HOP), beats)
 
     with open(args.out, "w", encoding="utf-8") as f:
         json.dump(result, f)

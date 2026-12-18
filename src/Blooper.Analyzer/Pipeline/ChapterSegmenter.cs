@@ -3,8 +3,20 @@ using Blooper.Tools;
 
 namespace Blooper.Analyzer.Pipeline;
 
+/// <summary>What the segmenter saw, for confidence estimation.</summary>
+/// <param name="BoundaryNovelty">Novelty score at each chosen boundary.</param>
+/// <param name="Distances">Chapter-to-chapter distances used for labeling.</param>
+public sealed record SegmentationDiagnostics(
+    IReadOnlyList<double> BoundaryNovelty,
+    double DistanceThreshold,
+    double[,] Distances,
+    double LabelThreshold);
+
 public sealed class ChapterSegmenter
 {
+    /// <summary>Diagnostics of the most recent <see cref="Segment"/> call.</summary>
+    public SegmentationDiagnostics? LastDiagnostics { get; private set; }
+
     // With the harmony + timbre + instrumentation fingerprint, the boundaries chosen
     // on Hush scored 0.86-1.61 while quiet stretches stayed under 0.25. (Tuned on one
     // song, so treat it as a starting point.)
@@ -48,6 +60,7 @@ public sealed class ChapterSegmenter
 
         var centered = MeanCenterAndNormalize(fingerprints);
 
+        LastDiagnostics = new SegmentationDiagnostics([], distanceThreshold, new double[1, 1], labelThreshold);
         if (measures.Count <= minChapterMeasures || measures.Count < 2 * windowMeasures)
         {
             _log.Info($"  too few measures ({measures.Count}) for segmentation; one chapter.");
@@ -69,6 +82,7 @@ public sealed class ChapterSegmenter
         var phase = PhrasePhase(novelty, pStart, pEnd, phraseMeasures);
         var candidates = PickPeaks(novelty, pStart, pEnd, phraseMeasures, phase, distanceThreshold);
         var boundaries = SelectBoundaries(candidates, measures.Count, minChapterMeasures);
+        LastDiagnostics = LastDiagnostics with { BoundaryNovelty = boundaries.Select(b => novelty[b]).ToList() };
 
         var starts = new List<int> { 0 };
         starts.AddRange(boundaries);
@@ -154,6 +168,9 @@ public sealed class ChapterSegmenter
         for (var i = 0; i < chapters.Count; i++)
             for (var j = 0; j < i; j++)
                 distances[i, j] = distances[j, i] = ChapterDistance(chapters[i], chapters[j], fingerprints, centered, first);
+
+        LastDiagnostics = (LastDiagnostics ?? new SegmentationDiagnostics([], DefaultDistanceThreshold, distances, labelThreshold))
+            with { Distances = distances, LabelThreshold = labelThreshold };
 
         var labels = new string[chapters.Count];
         var next = 0;

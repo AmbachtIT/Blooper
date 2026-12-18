@@ -17,6 +17,12 @@ public sealed class ChapterStemSlicer
 {
     private const double DurationToleranceSeconds = 0.05;
 
+    /// <summary>
+    /// A stem whose loudest window is this far below the mix's loudest window is treated
+    /// as silent (separation bleed, not a part) and gets no track.
+    /// </summary>
+    public const double DefaultSilenceDb = 40;
+
     private readonly IConsoleLogger _log;
     private readonly HpssSplitter _hpss;
     private readonly RepetSplitter _repet;
@@ -37,6 +43,7 @@ public sealed class ChapterStemSlicer
         double hpssMargin = HpssSplitter.DefaultMargin,
         double repetMarginBackground = RepetSplitter.DefaultMarginBackground,
         double repetMarginForeground = RepetSplitter.DefaultMarginForeground,
+        double silenceDb = DefaultSilenceDb,
         CancellationToken ct = default)
     {
         var result = new List<Chapter>(chapters.Count);
@@ -47,16 +54,27 @@ public sealed class ChapterStemSlicer
             var stemsDir = Path.Combine(chapterDir, "stems");
             Directory.CreateDirectory(stemsDir);
 
-            await SliceFileAsync(decoded, chapter, Path.Combine(chapterDir, "chapter.wav"), floatOutput: false, ct);
+            var mix = await SliceFileAsync(decoded, chapter, Path.Combine(chapterDir, "chapter.wav"), floatOutput: false, ct);
+            var mixDb = WavLevel.PeakWindowDb(mix.Path);
 
             var tracks = new List<Track>();
+            var silent = new List<string>();
             WaveFile? other = null;
             foreach (var (name, stem) in stems.Stems.OrderBy(kv => kv.Key, StringComparer.OrdinalIgnoreCase))
             {
-                var slice = await SliceFileAsync(stem, chapter, Path.Combine(stemsDir, name + ".wav"), floatOutput: true, ct);
-                tracks.Add(new Track(name, slice));
+                var slicePath = Path.Combine(stemsDir, name + ".wav");
+                var slice = await SliceFileAsync(stem, chapter, slicePath, floatOutput: true, ct);
+                var level = WavLevel.PeakWindowDb(slice.Path) - mixDb;
+                if (level < -silenceDb)
+                {
+                    silent.Add(name);
+                    continue;
+                }
+                tracks.Add(new Track(name, slice) { LevelDb = Math.Round(level, 1) });
                 if (name.Equals("other", StringComparison.OrdinalIgnoreCase)) other = slice;
             }
+            if (silent.Count > 0)
+                _log.Info($"  silent here, no track: {string.Join(", ", silent)}");
 
             if (other is not null)
             {
@@ -70,7 +88,7 @@ public sealed class ChapterStemSlicer
                 tracks.Add(new Track("other_foreground", repet.Foreground));
             }
 
-            result.Add(chapter with { Tracks = tracks });
+            result.Add(chapter with { Tracks = tracks, SilentStems = silent });
         }
         return result;
     }

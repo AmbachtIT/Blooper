@@ -105,6 +105,9 @@ public sealed class LyricsTranscriber
             TimeSpan.FromSeconds(words[0].Start),
             TimeSpan.FromSeconds(words[^1].End))
         {
-            Words = words.Select(w => new LyricWord(w.Word, TimeSpan.FromSeconds(w.Start), TimeSpan.FromSeconds(w.End))).ToList(),
+            Words = words.Select(w => new LyricWord(w.Word, TimeSpan.FromSeconds(w.Start), TimeSpan.FromSeconds(w.End))
+            {
+                Probability = w.Probability,
+            }).ToList(),
         };
 }

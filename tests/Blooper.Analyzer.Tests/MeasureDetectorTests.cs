@@ -23,6 +23,8 @@ public class MeasureDetectorTests
         Assert.Equal(TimeSpan.FromSeconds(7), grid.Measures[2].End);
         Assert.All(grid.Measures, m => Assert.Equal(4, m.Beats.Count));
         Assert.Equal(grid.Measures[1].Start, grid.Measures[1].Beats[0]);
+        Assert.False(grid.AssumedFourFour);
+        Assert.Equal(1.0, grid.BarConsistency);
     }
 
     [Fact]
@@ -77,6 +79,7 @@ public class MeasureDetectorTests
         Assert.Equal(4, grid.BeatsPerMeasure);
         Assert.Equal(4, grid.Measures.Count);
         Assert.Equal(TimeSpan.FromSeconds(2), grid.Measures[1].Start);
+        Assert.True(grid.AssumedFourFour);
     }
 
     [Fact]

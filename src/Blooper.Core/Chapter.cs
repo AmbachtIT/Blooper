@@ -20,4 +20,10 @@ public sealed record Chapter(
 
     /// <summary>The timed lyric lines that start in this chapter (empty for untimed lyrics).</summary>
     public IReadOnlyList<LyricLine> Lyrics { get; init; } = [];
+
+    /// <summary>Harmonic and rhythmic complexity of this chapter (structure and lyrics are song-level).</summary>
+    public Complexity? Complexity { get; init; }
+
+    /// <summary>Stems left out of <see cref="Tracks"/> because they are (near-)silent in this chapter.</summary>
+    public IReadOnlyList<string> SilentStems { get; init; } = [];
 }
