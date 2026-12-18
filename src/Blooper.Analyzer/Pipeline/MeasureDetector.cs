@@ -1,196 +1,147 @@
+using System.Text.Json;
 using Blooper.Core;
 using Blooper.Tools;
 
 namespace Blooper.Analyzer.Pipeline;
 
+/// <summary>
+/// Beats and downbeats from beat_this (scripts/beats.py), run on the full mix.
+/// Measures run from one downbeat to the next, so the grid follows tempo drift and
+/// each measure carries its own BPM and beat count.
+/// </summary>
 public sealed class MeasureDetector
 {
-    public const int DefaultBeatsPerMeasure = 4;
-    public const int AnalysisSampleRate = 44100;
-    public const int FrameSize = 1024;
-    public const int HopSize = 512;
-    public const double MinBpm = 60.0;
-    public const double MaxBpm = 200.0;
-
-    // Tempo prior: log-normal centered at 120 BPM. Sigma in log-space; 0.7 gives ~50%
-    // penalty at half/double tempo (60 or 240) while leaving 90-160 nearly unweighted.
-    private const double TempoPriorCenter = 120.0;
-    private const double TempoPriorLogSigma = 0.7;
-
-    // Phase bias: how much weight to subtract per unit of phase offset within one beat
-    // period. Small bias so it only breaks near-ties, doesn't override clearer alignments.
-    private const double PhaseEarlyBias = 0.1;
-
     private readonly IConsoleLogger _log;
 
     public MeasureDetector(IConsoleLogger log)
     {
         _log = log;
-        EnvironmentRefresh.RefreshPath();
     }
 
-    public async Task<MeasureGrid> DetectAsync(
-        WaveFile drumStem,
-        int beatsPerMeasure = DefaultBeatsPerMeasure,
-        CancellationToken ct = default)
+    /// <summary>Path of the cached beat_this output for a sidecar directory.</summary>
+    public static string BeatsJsonPath(string sidecarDir) => Path.Combine(sidecarDir, "beats.json");
+
+    public async Task<MeasureGrid> DetectAsync(WaveFile mix, string sidecarDir, CancellationToken ct = default)
     {
-        if (beatsPerMeasure < 1) throw new ArgumentOutOfRangeException(nameof(beatsPerMeasure));
-
-        _log.Info($"Detecting measures in {Path.GetFileName(drumStem.Path)}…");
-
-        var audio = await AudioReader.ReadMonoAsync(drumStem.Path, AnalysisSampleRate, ct);
-        var onset = ComputeOnsetStrength(audio.Samples);
-        if (onset.Length < 4)
-            throw new InvalidOperationException(
-                "Drum stem is too short for measure detection.");
-
-        var onsetRate = (double)AnalysisSampleRate / HopSize; // hops/sec
-        var bpm = EstimateTempo(onset, onsetRate);
-        var beatPeriod = 60.0 / bpm;
-        var phase = EstimatePhase(onset, onsetRate, beatPeriod);
-
-        var beats = BuildBeats(phase, beatPeriod, audio.DurationSeconds);
-        var measures = BuildMeasures(beats, beatsPerMeasure, bpm, audio.DurationSeconds);
-
-        _log.Info($"  tempo: {bpm:F2} BPM, {beats.Count} beats, {measures.Count} measures (phase {phase * 1000:F1} ms)");
-        return new MeasureGrid(bpm, beatsPerMeasure, beats, measures);
-    }
-
-    internal static float[] ComputeOnsetStrength(float[] samples)
-    {
-        if (samples.Length < FrameSize + HopSize) return [];
-
-        var frames = (samples.Length - FrameSize) / HopSize + 1;
-        var logEnergy = new float[frames];
-        for (var i = 0; i < frames; i++)
+        var beatsPath = BeatsJsonPath(sidecarDir);
+        if (File.Exists(beatsPath) && File.GetLastWriteTimeUtc(beatsPath) >= File.GetLastWriteTimeUtc(mix.Path))
         {
-            var start = i * HopSize;
-            float sum = 0f;
-            for (var j = 0; j < FrameSize; j++)
-            {
-                var s = samples[start + j];
-                sum += s * s;
-            }
-            logEnergy[i] = MathF.Log(sum + 1e-9f);
+            _log.Info($"Using cached beats: {beatsPath}");
+        }
+        else
+        {
+            _log.Info($"Tracking beats and downbeats (beat_this) in {Path.GetFileName(mix.Path)}…");
+            await PythonEnvironment.RunScriptAsync("beats.py", [mix.Path, beatsPath], _log, streamOutput: false, ct);
         }
 
-        // Half-wave rectified first difference: positive energy jumps mark onsets.
-        var onset = new float[frames];
-        for (var i = 1; i < frames; i++)
-        {
-            var diff = logEnergy[i] - logEnergy[i - 1];
-            onset[i] = diff > 0 ? diff : 0;
-        }
-        return onset;
+        using var doc = JsonDocument.Parse(await File.ReadAllTextAsync(beatsPath, ct));
+        var beats = doc.RootElement.GetProperty("beats").EnumerateArray().Select(e => e.GetDouble()).ToArray();
+        var downbeats = doc.RootElement.GetProperty("downbeats").EnumerateArray().Select(e => e.GetDouble()).ToArray();
+
+        var grid = BuildGrid(beats, downbeats, mix.Duration.TotalSeconds);
+        _log.Info($"  {beats.Length} beats, {downbeats.Length} downbeats, {grid.Measures.Count} measures " +
+                  $"of {grid.BeatsPerMeasure} beats, median {grid.Bpm:F2} BPM " +
+                  $"(range {grid.Measures.Min(m => m.Bpm):F1}-{grid.Measures.Max(m => m.Bpm):F1})");
+        return grid;
     }
 
-    internal static double EstimateTempo(float[] onsetStrength, double onsetRate)
+    /// <summary>
+    /// Turns beat and downbeat times (seconds) into measures. Beats before the first
+    /// downbeat (a pickup) belong to no measure. The final measure is kept only if it
+    /// is complete, i.e. has the song's usual number of beats.
+    /// </summary>
+    internal static MeasureGrid BuildGrid(double[] beats, double[] downbeats, double durationSeconds)
     {
-        var minLag = (int)Math.Floor(60.0 / MaxBpm * onsetRate);
-        var maxLag = (int)Math.Ceiling(60.0 / MinBpm * onsetRate);
-        if (minLag < 1) minLag = 1;
-        if (maxLag >= onsetStrength.Length) maxLag = onsetStrength.Length - 1;
-        if (maxLag <= minLag)
-            throw new InvalidOperationException("Onset envelope too short to estimate tempo.");
+        if (beats.Length < 2)
+            throw new InvalidOperationException("Too few beats detected to build measures.");
 
-        var scoreCount = maxLag - minLag + 1;
-        var scores = new double[scoreCount];
-        for (var lag = minLag; lag <= maxLag; lag++)
+        // beat_this downbeats coincide with beats, but snap them to be sure.
+        var downIdx = downbeats
+            .Select(d => NearestIndex(beats, d))
+            .Distinct()
+            .Order()
+            .ToList();
+        if (downIdx.Count == 0) downIdx.Add(0);
+
+        var beatsPerMeasure = ModeBeatsPerMeasure(downIdx, beats.Length);
+
+        // Without harmonic cues (e.g. a bare drum loop repeating every two beats) the
+        // tracker can put a downbeat on every half bar. Popular music is overwhelmingly
+        // 4/4, so read 1- or 2-beat "bars" as halves/quarters of a 4/4 bar.
+        if (beatsPerMeasure is 1 or 2)
         {
-            double sum = 0;
-            for (var i = 0; i + lag < onsetStrength.Length; i++)
-                sum += onsetStrength[i] * onsetStrength[i + lag];
-
-            scores[lag - minLag] = sum * TempoPrior(60.0 * onsetRate / lag);
-        }
-
-        var bestIdx = ArgMax(scores);
-        var fractionalLag = (minLag + bestIdx) + ParabolicOffset(scores, bestIdx);
-        return 60.0 * onsetRate / fractionalLag;
-    }
-
-    private static double TempoPrior(double bpm)
-    {
-        var logRatio = Math.Log(bpm / TempoPriorCenter);
-        return Math.Exp(-0.5 * logRatio * logRatio / (TempoPriorLogSigma * TempoPriorLogSigma));
-    }
-
-    internal static double EstimatePhase(float[] onsetStrength, double onsetRate, double beatPeriod)
-    {
-        var periodHops = (int)Math.Round(beatPeriod * onsetRate);
-        if (periodHops <= 0) return 0.0;
-
-        var scores = new double[periodHops];
-        for (var offset = 0; offset < periodHops; offset++)
-        {
-            double sum = 0;
-            for (var i = offset; i < onsetStrength.Length; i += periodHops)
-                sum += onsetStrength[i];
-
-            var bias = 1.0 - PhaseEarlyBias * (offset / (double)periodHops);
-            scores[offset] = sum * bias;
+            var stride = 4 / beatsPerMeasure;
+            downIdx = downIdx.Where((_, i) => i % stride == 0).ToList();
+            beatsPerMeasure = ModeBeatsPerMeasure(downIdx, beats.Length);
         }
 
-        var bestOffset = ArgMax(scores);
-        var fractionalOffset = bestOffset + ParabolicOffsetWrapped(scores, bestOffset);
-        return fractionalOffset / onsetRate;
-    }
+        var medianPeriod = Median(Enumerable.Range(1, beats.Length - 1).Select(i => beats[i] - beats[i - 1]));
 
-    private static int ArgMax(double[] scores)
-    {
-        var bestIdx = 0;
-        for (var i = 1; i < scores.Length; i++)
-            if (scores[i] > scores[bestIdx]) bestIdx = i;
-        return bestIdx;
-    }
-
-    // Parabolic interpolation through (idx-1, idx, idx+1). Returns 0 at array bounds.
-    // The vertex of y = a x^2 + b x + c through (-1, y_), (0, y0), (+1, y+) is at
-    //   x_vertex = (y_ - y+) / (2 (y_ - 2 y0 + y+))
-    // which sits in [-0.5, 0.5] when y0 is a local maximum.
-    private static double ParabolicOffset(double[] scores, int idx)
-    {
-        if (idx <= 0 || idx >= scores.Length - 1) return 0.0;
-        return SafeVertex(scores[idx - 1], scores[idx], scores[idx + 1]);
-    }
-
-    private static double ParabolicOffsetWrapped(double[] scores, int idx)
-    {
-        if (scores.Length < 3) return 0.0;
-        var prev = idx == 0 ? scores.Length - 1 : idx - 1;
-        var next = (idx + 1) % scores.Length;
-        return SafeVertex(scores[prev], scores[idx], scores[next]);
-    }
-
-    private static double SafeVertex(double yMinus, double y0, double yPlus)
-    {
-        var denom = yMinus - 2 * y0 + yPlus;
-        if (Math.Abs(denom) < 1e-12) return 0.0;
-        var offset = 0.5 * (yMinus - yPlus) / denom;
-        return Math.Clamp(offset, -1.0, 1.0);
-    }
-
-    private static List<TimeSpan> BuildBeats(double phase, double beatPeriod, double durationSeconds)
-    {
-        var beats = new List<TimeSpan>();
-        for (var t = phase; t < durationSeconds; t += beatPeriod)
-            beats.Add(TimeSpan.FromSeconds(t));
-        return beats;
-    }
-
-    private static List<Measure> BuildMeasures(
-        IReadOnlyList<TimeSpan> beats, int beatsPerMeasure, double bpm, double durationSeconds)
-    {
         var measures = new List<Measure>();
-        for (var i = 0; i + beatsPerMeasure <= beats.Count; i += beatsPerMeasure)
+        for (var i = 0; i < downIdx.Count; i++)
         {
-            var start = beats[i];
-            var endIndex = i + beatsPerMeasure;
-            var end = endIndex < beats.Count
-                ? beats[endIndex]
-                : TimeSpan.FromSeconds(durationSeconds);
-            measures.Add(new Measure(measures.Count, start, end, bpm));
+            var first = downIdx[i];
+            var isLast = i + 1 == downIdx.Count;
+            var nextFirst = isLast ? beats.Length : downIdx[i + 1];
+            var beatCount = nextFirst - first;
+
+            double end;
+            if (!isLast)
+            {
+                end = beats[nextFirst];
+            }
+            else
+            {
+                if (beatCount < beatsPerMeasure) break; // incomplete trailing bar
+                beatCount = beatsPerMeasure;
+                end = Math.Min(durationSeconds, beats[first + beatCount - 1] + medianPeriod);
+            }
+
+            var start = beats[first];
+            var measureBeats = Enumerable.Range(first, beatCount).Select(b => TimeSpan.FromSeconds(beats[b])).ToList();
+            var bpm = 60.0 * beatCount / (end - start);
+            measures.Add(new Measure(measures.Count, TimeSpan.FromSeconds(start), TimeSpan.FromSeconds(end), bpm)
+            {
+                Beats = measureBeats,
+            });
         }
-        return measures;
+
+        if (measures.Count == 0)
+            throw new InvalidOperationException("No complete measures found.");
+
+        return new MeasureGrid(
+            Median(measures.Select(m => m.Bpm)),
+            beatsPerMeasure,
+            beats.Select(TimeSpan.FromSeconds).ToList(),
+            measures);
+    }
+
+    private static int ModeBeatsPerMeasure(IReadOnlyList<int> downIdx, int beatCount)
+    {
+        if (downIdx.Count < 2) return beatCount - downIdx[0];
+        return Enumerable.Range(0, downIdx.Count - 1)
+            .Select(i => downIdx[i + 1] - downIdx[i])
+            .GroupBy(c => c)
+            .OrderByDescending(g => g.Count())
+            .ThenByDescending(g => g.Key)
+            .First().Key;
+    }
+
+    private static int NearestIndex(double[] sorted, double value)
+    {
+        var i = Array.BinarySearch(sorted, value);
+        if (i >= 0) return i;
+        i = ~i;
+        if (i == 0) return 0;
+        if (i == sorted.Length) return sorted.Length - 1;
+        return value - sorted[i - 1] <= sorted[i] - value ? i - 1 : i;
+    }
+
+    internal static double Median(IEnumerable<double> values)
+    {
+        var sorted = values.Order().ToArray();
+        if (sorted.Length == 0) return 0;
+        var mid = sorted.Length / 2;
+        return sorted.Length % 2 == 1 ? sorted[mid] : 0.5 * (sorted[mid - 1] + sorted[mid]);
     }
 }

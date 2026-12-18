@@ -1,51 +1,57 @@
 using Blooper.Analyzer.Pipeline;
-using Blooper.Core;
+using static Blooper.Analyzer.Tests.SyntheticFeatures;
 
 namespace Blooper.Analyzer.Tests;
 
 public class MeasureFingerprinterTests
 {
     [Fact]
-    public async Task FingerprintsAreFiniteAndExpectedShape()
+    public void OneFiniteVectorPerMeasure()
     {
-        var probe = await WavProbe.ProbeAsync(TestFixtures.BeckstromDrumLoop, CancellationToken.None);
-        var measures = new List<Measure>
-        {
-            new(0, TimeSpan.Zero, TimeSpan.FromSeconds(5), 120),
-            new(1, TimeSpan.FromSeconds(5), TimeSpan.FromSeconds(10), 120),
-            new(2, TimeSpan.FromSeconds(10), probe.Duration, 120),
-        };
+        var chroma = Enumerable.Range(0, 16).Select(i => Triad(i / 4 * 5)).ToList();
+        var features = FromChroma(chroma);
+        var measures = Measures(4);
 
-        var prints = await new MeasureFingerprinter(new TestLogger()).FingerprintAsync(probe, measures);
+        var prints = MeasureFingerprinter.Fingerprint(features, measures);
 
-        Assert.Equal(measures.Count, prints.Count);
+        Assert.Equal(4, prints.Count);
         foreach (var p in prints)
         {
-            Assert.Equal(MeasureFingerprinter.NumMelBands, p.Features.Length);
-            foreach (var x in p.Features) Assert.False(double.IsNaN(x) || double.IsInfinity(x));
-            // Log-mel: values are typically negative (log of small linear energies).
-            // No normalization here — the segmenter handles centering/normalizing.
+            Assert.All(p.Features, x => Assert.True(double.IsFinite(x)));
+            Assert.Equal(12, p.Harmony.Length);
         }
     }
 
     [Fact]
-    public void HannWindowEndpointsAreZeroAndMidpointIsOne()
+    public void BeatIndicesSelectBeatsInsideMeasure()
     {
-        var w = MeasureFingerprinter.HannWindow(8);
-        Assert.Equal(0.0, w[0], 9);
-        Assert.Equal(0.0, w[^1], 9);
-        Assert.InRange(w[w.Length / 2], 0.95, 1.0);
+        var features = FromChroma(Enumerable.Repeat(Triad(0), 8).ToList());
+        var measures = Measures(2);
+
+        Assert.Equal([0, 1, 2, 3], MeasureFingerprinter.BeatIndices(features, measures[0]));
+        Assert.Equal([4, 5, 6, 7], MeasureFingerprinter.BeatIndices(features, measures[1]));
     }
 
     [Fact]
-    public void MelEdgesAreMonotonicallyIncreasing()
+    public void ZScoreCentersAndScalesColumns()
     {
-        var edges = MeasureFingerprinter.ComputeMelBinEdges(
-            numEdges: 15, minHz: 100, maxHz: 8000,
-            sampleRate: 44100, frameSize: 1024);
+        var rows = new[] { new double[] { 1, 5 }, new double[] { 3, 5 } };
 
-        Assert.Equal(15, edges.Length);
-        for (var i = 1; i < edges.Length; i++)
-            Assert.True(edges[i] > edges[i - 1], $"Edge {i} ({edges[i]}) not greater than {edges[i - 1]}");
+        MeasureFingerprinter.ZScoreColumns(rows);
+
+        Assert.Equal(-1.0, rows[0][0], 9);
+        Assert.Equal(1.0, rows[1][0], 9);
+        Assert.Equal(0.0, rows[0][1], 9); // constant column: centered, not blown up
+    }
+
+    [Fact]
+    public void SameChordsGiveSameHarmony()
+    {
+        // Measures 0 and 2 play C, measures 1 and 3 play F#.
+        var chroma = Enumerable.Range(0, 16).Select(i => Triad((i / 4) % 2 == 0 ? 0 : 6)).ToList();
+        var prints = MeasureFingerprinter.Fingerprint(FromChroma(chroma), Measures(4));
+
+        Assert.Equal(0.0, ChapterSegmenter.CosineDistance(prints[0].Harmony, prints[2].Harmony), 6);
+        Assert.True(ChapterSegmenter.CosineDistance(prints[0].Harmony, prints[1].Harmony) > 1.0);
     }
 }

@@ -1,9 +1,41 @@
 using System.ComponentModel;
+using System.Text.Json;
 
 namespace Blooper.Tools;
 
 public sealed class ToolBootstrap
 {
+    // CUDA build of torch. The NVIDIA driver must support this CUDA version
+    // (nvidia-smi shows the maximum). torchaudio/torchvision come from the same index.
+    public const string TorchCudaIndex = "https://download.pytorch.org/whl/cu130";
+    public const string TorchCudaVersion = "2.14.1";
+
+    // beat_this is not on PyPI; the authors document installing from the archive.
+    public const string BeatThisPackage = "https://github.com/CPJKU/beat_this/archive/main.zip";
+
+    private static readonly string[] BasePackages =
+    [
+        "librosa", "soundfile",
+        // audio-separator imports audioread, which librosa >= 1.0 no longer pulls in.
+        "audioread",
+        BeatThisPackage,
+    ];
+
+    private const string ProbeScript = """
+        import json, importlib.metadata as md
+        out = {}
+        for dist in ["torch", "beat-this", "audio-separator", "librosa", "soundfile", "audioread"]:
+            try: out[dist] = md.version(dist)
+            except md.PackageNotFoundError: out[dist] = None
+        try:
+            import torch
+            out["cuda"] = torch.cuda.is_available()
+            out["gpu"] = torch.cuda.get_device_name(0) if out["cuda"] else None
+        except Exception as e:
+            out["cuda"] = False; out["gpu"] = None; out["torch_error"] = str(e)
+        print(json.dumps(out))
+        """;
+
     private readonly IConsoleLogger _log;
 
     public ToolBootstrap(IConsoleLogger log)
@@ -15,13 +47,15 @@ public sealed class ToolBootstrap
     {
         var ffmpeg = await EnsureFfmpegAsync(ct);
         var python = await EnsurePythonAsync(ct);
-        var demucs = python.Ok
-            ? await EnsureDemucsAsync(ct)
-            : new ToolReport("demucs", ToolState.Missing, null, "demucs requires Python; install Python first.");
-        var librosa = python.Ok
-            ? await EnsureLibrosaAsync(ct)
-            : new ToolReport("librosa", ToolState.Missing, null, "librosa requires Python; install Python first.");
-        return [ffmpeg, python, demucs, librosa];
+        if (!python.Ok)
+            return [ffmpeg, python,
+                new ToolReport("python env", ToolState.Missing, null, "Requires Python; install Python first.")];
+
+        var venv = await EnsureVenvAsync(ct);
+        if (!venv.Ok) return [ffmpeg, python, venv];
+
+        var packages = await EnsurePackagesAsync(ct);
+        return [ffmpeg, python, venv, .. packages];
     }
 
     public async Task<ToolReport> EnsureFfmpegAsync(CancellationToken ct = default)
@@ -53,6 +87,7 @@ public sealed class ToolBootstrap
             $"winget install completed (exit {install.ExitCode}) but ffmpeg is not callable. Restart your terminal and re-run.");
     }
 
+    /// <summary>The system Python, only used to create Blooper's venv.</summary>
     public async Task<ToolReport> EnsurePythonAsync(CancellationToken ct = default)
     {
         var version = await ProbePythonAsync(ct);
@@ -63,62 +98,104 @@ public sealed class ToolBootstrap
             "Python not found. Install Python 3.10+ (e.g. `winget install --id=Python.Python.3.13`) and re-run.");
     }
 
-    public async Task<ToolReport> EnsureLibrosaAsync(CancellationToken ct = default)
+    public async Task<ToolReport> EnsureVenvAsync(CancellationToken ct = default)
     {
-        var version = await ProbeLibrosaAsync(ct);
-        if (version is not null)
-            return new ToolReport("librosa", ToolState.AlreadyInstalled, version, "librosa is installed.");
+        if (File.Exists(PythonEnvironment.PythonExe))
+            return new ToolReport("python env", ToolState.AlreadyInstalled, null, PythonEnvironment.VenvDir);
 
-        _log.Info("librosa not found. Installing via pip…");
-        var install = await TryRunAsync(
-            "python",
-            ["-m", "pip", "install", "--user", "librosa", "soundfile"],
-            streamOutput: true,
-            ct,
-            _log);
+        _log.Info($"Creating Blooper's Python environment in {PythonEnvironment.VenvDir}…");
+        Directory.CreateDirectory(PythonEnvironment.Root);
+        var create = await TryRunAsync("python", ["-m", "venv", PythonEnvironment.VenvDir], streamOutput: true, ct, _log);
+        if (create is null || !create.Succeeded || !File.Exists(PythonEnvironment.PythonExe))
+            return new ToolReport("python env", ToolState.Missing, null,
+                $"`python -m venv` failed{(create is null ? "" : $" (exit {create.ExitCode})")}.");
 
-        if (install is null)
-            return new ToolReport("librosa", ToolState.Missing, null,
-                "Could not invoke `python -m pip`. Ensure Python is on PATH.");
-
-        if (!install.Succeeded)
-            return new ToolReport("librosa", ToolState.Missing, null,
-                $"pip install librosa failed (exit {install.ExitCode}). See output above.");
-
-        version = await ProbeLibrosaAsync(ct);
-        return version is not null
-            ? new ToolReport("librosa", ToolState.Installed, version, "librosa installed.")
-            : new ToolReport("librosa", ToolState.Missing, null,
-                "pip reported success but `import librosa` failed. Check pip output.");
+        await PipAsync(["install", "--upgrade", "pip"], ct);
+        return new ToolReport("python env", ToolState.Installed, null, PythonEnvironment.VenvDir);
     }
 
-    public async Task<ToolReport> EnsureDemucsAsync(CancellationToken ct = default)
+    public async Task<IReadOnlyList<ToolReport>> EnsurePackagesAsync(CancellationToken ct = default)
     {
-        var version = await ProbeDemucsAsync(ct);
-        if (version is not null)
-            return new ToolReport("demucs", ToolState.AlreadyInstalled, version, "demucs is installed.");
+        var hasGpu = await HasNvidiaGpuAsync(ct);
+        var before = await ProbePackagesAsync(ct);
+        var installedSomething = false;
 
-        _log.Info("demucs not found. Installing via pip (this can take a few minutes)…");
-        var install = await TryRunAsync(
-            "python",
-            ["-m", "pip", "install", "--user", "demucs"],
-            streamOutput: true,
-            ct,
-            _log);
+        var missingBase = before is null
+            || before.Version("beat-this") is null
+            || before.Version("librosa") is null
+            || before.Version("soundfile") is null
+            || before.Version("audioread") is null
+            || before.Version("audio-separator") is null;
+        if (missingBase)
+        {
+            _log.Info("Installing Python packages (beat_this, audio-separator, librosa). This can take a few minutes…");
+            var separatorPackage = hasGpu ? "audio-separator[gpu]" : "audio-separator[cpu]";
+            if (!await PipAsync(["install", .. BasePackages, separatorPackage], ct))
+                return [new ToolReport("python packages", ToolState.Missing, null, "pip install failed. See output above.")];
+            installedSomething = true;
+        }
 
-        if (install is null)
-            return new ToolReport("demucs", ToolState.Missing, null,
-                "Could not invoke `python -m pip`. Ensure Python is on PATH.");
+        // audio-separator depends on plain `torch`, which pip resolves to a CPU build.
+        // Put the CUDA build back afterwards when there is an NVIDIA GPU.
+        var probe = await ProbePackagesAsync(ct);
+        if (hasGpu && probe is not null && !probe.Cuda)
+        {
+            _log.Info($"Installing CUDA build of torch {TorchCudaVersion} (large download)…");
+            if (!await PipAsync(
+                    ["install", "--upgrade", "--force-reinstall", "--no-deps",
+                     $"torch=={TorchCudaVersion}", "torchaudio", "torchvision",
+                     "--index-url", TorchCudaIndex], ct))
+                _log.Warn("Installing CUDA torch failed; continuing on CPU.");
+            installedSomething = true;
+            probe = await ProbePackagesAsync(ct);
+        }
 
-        if (!install.Succeeded)
-            return new ToolReport("demucs", ToolState.Missing, null,
-                $"pip install demucs failed (exit {install.ExitCode}). See output above.");
+        if (probe is null)
+            return [new ToolReport("python packages", ToolState.Missing, null, "Could not probe Blooper's Python environment.")];
 
-        version = await ProbeDemucsAsync(ct);
-        return version is not null
-            ? new ToolReport("demucs", ToolState.Installed, version, "demucs installed.")
-            : new ToolReport("demucs", ToolState.Missing, null,
-                "pip reported success but `import demucs` failed. Check pip output.");
+        var state = installedSomething ? ToolState.Installed : ToolState.AlreadyInstalled;
+        ToolReport Package(string name, string dist) => probe.Version(dist) is { } v
+            ? new ToolReport(name, state, $"{name} {v}", "installed.")
+            : new ToolReport(name, ToolState.Missing, null, "not importable after install.");
+
+        var device = probe.Cuda ? $"CUDA on {probe.Gpu}" : hasGpu ? "CPU (CUDA build missing!)" : "CPU (no NVIDIA GPU)";
+        var torch = probe.Version("torch") is { } tv
+            ? new ToolReport("torch", state, $"torch {tv}", device)
+            : new ToolReport("torch", ToolState.Missing, null, probe.TorchError ?? "not installed.");
+
+        return [torch, Package("beat_this", "beat-this"), Package("audio-separator", "audio-separator"), Package("librosa", "librosa")];
+    }
+
+    private sealed record PackageProbe(Dictionary<string, JsonElement> Raw)
+    {
+        public string? Version(string dist)
+            => Raw.TryGetValue(dist, out var v) && v.ValueKind == JsonValueKind.String ? v.GetString() : null;
+
+        public bool Cuda => Raw.TryGetValue("cuda", out var v) && v.ValueKind == JsonValueKind.True;
+        public string? Gpu => Raw.TryGetValue("gpu", out var v) && v.ValueKind == JsonValueKind.String ? v.GetString() : null;
+        public string? TorchError => Raw.TryGetValue("torch_error", out var v) ? v.GetString() : null;
+    }
+
+    private static async Task<PackageProbe?> ProbePackagesAsync(CancellationToken ct)
+    {
+        var r = await TryRunAsync(PythonEnvironment.PythonExe, ["-c", ProbeScript], streamOutput: false, ct);
+        if (r is null || !r.Succeeded) return null;
+        var json = r.Stdout.Split('\n').LastOrDefault(l => l.TrimStart().StartsWith('{'));
+        if (json is null) return null;
+        var raw = JsonSerializer.Deserialize<Dictionary<string, JsonElement>>(json);
+        return raw is null ? null : new PackageProbe(raw);
+    }
+
+    private async Task<bool> PipAsync(IEnumerable<string> args, CancellationToken ct)
+    {
+        var r = await TryRunAsync(PythonEnvironment.PythonExe, ["-m", "pip", .. args], streamOutput: true, ct, _log);
+        return r is not null && r.Succeeded;
+    }
+
+    private static async Task<bool> HasNvidiaGpuAsync(CancellationToken ct)
+    {
+        var r = await TryRunAsync("nvidia-smi", ["-L"], streamOutput: false, ct);
+        return r is not null && r.Succeeded && r.Stdout.Contains("GPU", StringComparison.OrdinalIgnoreCase);
     }
 
     private static async Task<string?> ProbeFfmpegAsync(CancellationToken ct)
@@ -135,30 +212,6 @@ public sealed class ToolBootstrap
         if (r is null || !r.Succeeded) return null;
         var combined = (r.Stdout + r.Stderr).Trim();
         return combined.StartsWith("Python ", StringComparison.OrdinalIgnoreCase) ? combined : null;
-    }
-
-    private static async Task<string?> ProbeLibrosaAsync(CancellationToken ct)
-    {
-        var r = await TryRunAsync(
-            "python",
-            ["-c", "import librosa, soundfile; print(librosa.__version__)"],
-            streamOutput: false,
-            ct);
-        if (r is null || !r.Succeeded) return null;
-        var v = r.Stdout.Trim();
-        return string.IsNullOrEmpty(v) ? null : $"librosa {v}";
-    }
-
-    private static async Task<string?> ProbeDemucsAsync(CancellationToken ct)
-    {
-        var r = await TryRunAsync(
-            "python",
-            ["-c", "import demucs; print(getattr(demucs, '__version__', 'unknown'))"],
-            streamOutput: false,
-            ct);
-        if (r is null || !r.Succeeded) return null;
-        var v = r.Stdout.Trim();
-        return string.IsNullOrEmpty(v) ? null : $"demucs {v}";
     }
 
     private static async Task<ProcessResult?> TryRunAsync(

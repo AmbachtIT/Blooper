@@ -45,8 +45,8 @@ def split(input_path, bg_path, fg_path, width_seconds, margin_bg, margin_fg, pow
         bg = np.stack(bg_channels, axis=-1)
         fg = np.stack(fg_channels, axis=-1)
 
-    sf.write(bg_path, bg, sr, subtype="PCM_16")
-    sf.write(fg_path, fg, sr, subtype="PCM_16")
+    sf.write(bg_path, bg, sr, subtype="FLOAT")
+    sf.write(fg_path, fg, sr, subtype="FLOAT")
 
 
 def main(argv):

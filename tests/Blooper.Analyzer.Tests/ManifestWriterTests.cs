@@ -23,7 +23,7 @@ public class ManifestWriterTests : IDisposable
         var song = new Song("input.mp3", TimeSpan.FromSeconds(180), 44100, 2);
         var measure = new Measure(0, TimeSpan.Zero, TimeSpan.FromSeconds(2), 120.0);
         var track = new Track("drums",
-            new WaveFile("chapters/0/stems/drums.mp3", 44100, 2, TimeSpan.FromSeconds(90)));
+            new WaveFile("chapters/0/stems/drums.wav", 44100, 2, TimeSpan.FromSeconds(90)));
         var chapter = new Chapter(
             Index: 0,
             Start: TimeSpan.Zero,
@@ -65,7 +65,7 @@ public class ManifestWriterTests : IDisposable
         Assert.Equal(120.0, ch.Measures[0].Bpm);
         Assert.Single(ch.Tracks);
         Assert.Equal("drums", ch.Tracks[0].Stem);
-        Assert.Equal("chapters/0/stems/drums.mp3", ch.Tracks[0].Wave.Path);
+        Assert.Equal("chapters/0/stems/drums.wav", ch.Tracks[0].Wave.Path);
     }
 
     [Fact]

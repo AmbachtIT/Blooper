@@ -1,121 +1,112 @@
 using Blooper.Core;
-using Blooper.Tools;
 
 namespace Blooper.Analyzer.Pipeline;
 
-public sealed class MeasureFingerprinter
+/// <summary>
+/// One feature vector per measure for chapter segmentation, built by averaging the
+/// beat-synchronous features over the measure's beats. Three blocks:
+/// <list type="bullet">
+/// <item>harmony: 12-bin CQT chroma (which chords are playing)</item>
+/// <item>timbre: MFCC 1-12 of the mix (how it sounds; MFCC 0 is plain loudness)</item>
+/// <item>instrumentation: per-stem loudness in dB (who is playing)</item>
+/// </list>
+/// Every dimension is z-scored across the song, and each block is scaled by
+/// weight / sqrt(dimension count), so a block's influence on distances does not
+/// depend on how many dimensions it has.
+/// </summary>
+public static class MeasureFingerprinter
 {
-    public const int FrameSize = 1024;
-    public const int HopSize = 512;
-    public const int NumMelBands = 13;
-    public const double MinHz = 100.0;
-    public const double MaxHz = 8000.0;
+    public const double DefaultChromaWeight = 1.0;
+    public const double DefaultTimbreWeight = 1.0;
+    public const double DefaultStemWeight = 1.0;
 
-    // Feature vector: raw log mel-band energies, NOT normalized. Log compression
-    // is dB-like and keeps low/high bands on comparable scales. We deliberately
-    // do NOT L2-normalize here: downstream (ChapterSegmenter) mean-centers across
-    // all measures and then normalizes, which requires the raw values. Normalizing
-    // here first would collapse every measure to nearly the same direction in the
-    // all-negative log-value octant and destroy the signal we're trying to detect.
-    public int FeatureCount => NumMelBands;
+    // Silence in a stem reads as -inf dB; anything below this is "not playing".
+    private const double StemFloorDb = -60.0;
+    private const double MinStd = 1e-6;
 
-    private readonly IConsoleLogger _log;
+    public static readonly string[] StemOrder = ["vocals", "drums", "bass", "other"];
 
-    public MeasureFingerprinter(IConsoleLogger log)
-    {
-        _log = log;
-        EnvironmentRefresh.RefreshPath();
-    }
-
-    public async Task<IReadOnlyList<MeasureFingerprint>> FingerprintAsync(
-        WaveFile audio,
+    public static IReadOnlyList<MeasureFingerprint> Fingerprint(
+        BeatFeatures features,
         IReadOnlyList<Measure> measures,
-        CancellationToken ct = default)
+        double chromaWeight = DefaultChromaWeight,
+        double timbreWeight = DefaultTimbreWeight,
+        double stemWeight = DefaultStemWeight)
     {
         if (measures.Count == 0) return [];
 
-        _log.Info($"Fingerprinting {measures.Count} measures from {Path.GetFileName(audio.Path)}…");
-        var buffer = await AudioReader.ReadMonoAsync(audio.Path, MeasureDetector.AnalysisSampleRate, ct);
-        var window = HannWindow(FrameSize);
-        var binEdges = ComputeMelBinEdges(NumMelBands + 2, MinHz, MaxHz, MeasureDetector.AnalysisSampleRate, FrameSize);
-
-        var results = new List<MeasureFingerprint>(measures.Count);
-        foreach (var measure in measures)
+        var stems = StemOrder.Where(features.StemRmsDb.ContainsKey).ToArray();
+        var blocks = new List<(double[][] Rows, double Weight)>
         {
-            var start = (int)Math.Floor(measure.Start.TotalSeconds * MeasureDetector.AnalysisSampleRate);
-            var end = (int)Math.Min(buffer.Samples.Length,
-                Math.Ceiling(measure.End.TotalSeconds * MeasureDetector.AnalysisSampleRate));
-            var features = ExtractFeatures(buffer.Samples, start, end, window, binEdges);
-            results.Add(new MeasureFingerprint(measure.Index, features));
+            (measures.Select(m => Mean(features, m, i => features.Chroma[i])).ToArray(), chromaWeight),
+            (measures.Select(m => Mean(features, m, i => features.Mfcc[i][1..])).ToArray(), timbreWeight),
+        };
+        if (stems.Length > 0)
+            blocks.Add((measures.Select(m => Mean(features, m, i =>
+                stems.Select(s => Math.Max(StemFloorDb, features.StemRmsDb[s][i])).ToArray())).ToArray(), stemWeight));
+
+        // Keep a copy of the z-scored chroma for repetition detection.
+        var harmony = blocks[0].Rows.Select(r => (double[])r.Clone()).ToArray();
+        ZScoreColumns(harmony);
+
+        var combined = new double[measures.Count][];
+        for (var m = 0; m < measures.Count; m++) combined[m] = [];
+        foreach (var (rows, weight) in blocks)
+        {
+            if (weight <= 0) continue;
+            ZScoreColumns(rows);
+            var scale = weight / Math.Sqrt(rows[0].Length);
+            for (var m = 0; m < measures.Count; m++)
+                combined[m] = [.. combined[m], .. rows[m].Select(x => x * scale)];
         }
-        return results;
+
+        return measures.Select((m, i) => new MeasureFingerprint(m.Index, combined[i]) { Harmony = harmony[i] }).ToList();
     }
 
-    internal static double[] ExtractFeatures(
-        float[] samples, int start, int end, double[] window, double[] binEdges)
+    /// <summary>Indices into features.BeatTimes of the beats that start inside the measure.</summary>
+    public static IEnumerable<int> BeatIndices(BeatFeatures features, Measure measure)
     {
-        var spectrum = new double[FrameSize / 2 + 1];
-        var real = new double[FrameSize];
-        var imag = new double[FrameSize];
-        var frameCount = 0;
-
-        for (var f = start; f + FrameSize <= end; f += HopSize)
+        const double tolerance = 1e-3;
+        var start = measure.Start.TotalSeconds - tolerance;
+        var end = measure.End.TotalSeconds - tolerance;
+        for (var i = 0; i < features.Count; i++)
         {
-            for (var i = 0; i < FrameSize; i++)
-            {
-                real[i] = samples[f + i] * window[i];
-                imag[i] = 0;
-            }
-            Fft.Transform(real, imag);
-            for (var k = 0; k < spectrum.Length; k++)
-                spectrum[k] += Math.Sqrt(real[k] * real[k] + imag[k] * imag[k]);
-            frameCount++;
+            var t = features.BeatTimes[i];
+            if (t >= start && t < end) yield return i;
         }
-
-        if (frameCount > 0)
-            for (var k = 0; k < spectrum.Length; k++) spectrum[k] /= frameCount;
-
-        var features = new double[NumMelBands];
-        for (var b = 0; b < NumMelBands; b++)
-        {
-            var lo = binEdges[b];
-            var mid = binEdges[b + 1];
-            var hi = binEdges[b + 2];
-            double bandEnergy = 0;
-            for (var k = 0; k < spectrum.Length; k++)
-            {
-                if (k <= lo || k >= hi) continue;
-                var weight = k <= mid ? (k - lo) / (mid - lo) : (hi - k) / (hi - mid);
-                bandEnergy += spectrum[k] * weight;
-            }
-            features[b] = Math.Log(bandEnergy + 1e-9);
-        }
-
-        return features;
     }
 
-    internal static double[] HannWindow(int n)
+    private static double[] Mean(BeatFeatures features, Measure measure, Func<int, double[]> row)
     {
-        var w = new double[n];
-        for (var i = 0; i < n; i++)
-            w[i] = 0.5 * (1 - Math.Cos(2 * Math.PI * i / (n - 1)));
-        return w;
-    }
-
-    internal static double[] ComputeMelBinEdges(int numEdges, double minHz, double maxHz, int sampleRate, int frameSize)
-    {
-        var minMel = HzToMel(minHz);
-        var maxMel = HzToMel(maxHz);
-        var edges = new double[numEdges];
-        for (var i = 0; i < numEdges; i++)
+        double[]? sum = null;
+        var n = 0;
+        foreach (var i in BeatIndices(features, measure))
         {
-            var mel = minMel + (maxMel - minMel) * i / (numEdges - 1);
-            var hz = MelToHz(mel);
-            edges[i] = hz * frameSize / sampleRate;
+            var r = row(i);
+            sum ??= new double[r.Length];
+            for (var d = 0; d < r.Length; d++) sum[d] += r[d];
+            n++;
         }
-        return edges;
+        if (sum is null)
+        {
+            // Measure without a feature beat (shouldn't happen): use the nearest beat.
+            var nearest = Enumerable.Range(0, features.Count)
+                .MinBy(i => Math.Abs(features.BeatTimes[i] - measure.Start.TotalSeconds));
+            return (double[])row(nearest).Clone();
+        }
+        for (var d = 0; d < sum.Length; d++) sum[d] /= n;
+        return sum;
     }
 
-    private static double HzToMel(double hz) => 2595.0 * Math.Log10(1.0 + hz / 700.0);
-    private static double MelToHz(double mel) => 700.0 * (Math.Pow(10.0, mel / 2595.0) - 1.0);
+    internal static void ZScoreColumns(double[][] rows)
+    {
+        var dim = rows[0].Length;
+        for (var d = 0; d < dim; d++)
+        {
+            var mean = rows.Average(r => r[d]);
+            var std = Math.Sqrt(rows.Average(r => (r[d] - mean) * (r[d] - mean)));
+            if (std < MinStd) std = 1.0; // constant column: centered to zero, no amplification
+            foreach (var r in rows) r[d] = (r[d] - mean) / std;
+        }
+    }
 }

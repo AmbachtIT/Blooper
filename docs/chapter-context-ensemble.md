@@ -108,12 +108,18 @@ the looper experience.
 
 ## Reference: what's in the codebase today
 
-- `StemSeparator` (demucs wrapper)
+Updated 2026-12-18 after the analyzer revisit:
+
+- `StemSeparator` runs once on the whole song: BS-RoFormer for vocals, then
+  htdemucs_ft on the instrumental for drums / bass / other (`scripts/separate.py`).
+  This is already a per-stem model choice, which the ensemble idea would extend.
 - `HpssSplitter` (librosa HPSS, configurable margin)
 - `RepetSplitter` (librosa nn_filter, configurable bg/fg margins)
-- `PerChapterSeparator` runs all three per chapter and emits 8 tracks:
-  `bass, drums, other, vocals, other_harmonic, other_percussive,
-  other_background, other_foreground`.
+- `ChapterStemSlicer` slices the full-song stems per chapter and runs HPSS + REPET
+  on each chapter's `other`, emitting 8 tracks: `bass, drums, other, vocals,
+  other_harmonic, other_percussive, other_background, other_foreground`.
+- Chapters now carry a `Label` (same letter = same chord progression), so a
+  user's picks for one chorus could be applied to every chorus.
 
 The current architecture is "produce everything, the manifest references all
 of it." That's actually a partial form of the ensemble idea — the missing

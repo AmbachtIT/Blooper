@@ -10,11 +10,13 @@ Blooper (Bram's looper) is an app that will help me play and create music.
 * Analyzer: Takes a song as input and breaks it up into chapters and tracks.
 
 ## Analyzer
-* First, demucs to separate out bass and drum
-* Then subdivide the song into measures
-* Then, divide the song into chapters that each consist of a whole number of  measures.
-* For each chapter, run demucs again to separate out all tracks
+* First, separate the whole song into stems once: BS-RoFormer splits vocals from the instrumental, then htdemucs_ft splits the instrumental into drums, bass and other. Stems are float WAV and sum to the mix.
+* Track beats and downbeats on the mix with beat_this. Measures run from downbeat to downbeat, so each measure has its own BPM.
+* Then, divide the song into chapters that each consist of a whole number of measures. Boundaries fall on 4-bar phrases; chapters with the same chord progression share a label (A, B, A...).
+* For each chapter, slice the full-song stems at the chapter boundaries (separation is not re-run per chapter: the models only see ~8 s windows, so re-running adds cost and edge artifacts, not quality). The `other` slice is further split with HPSS and REPET.
+* Detect key and per-beat chords from constant-Q chroma of the harmonic stems.
 * Finally, aggregate the song into a grid with chapters and tracks.
 
 ## Stack
 * Prefer C#. When C# does not have the requisite capability, invoke a command line tool. The requisite tools should be installed on startup if they are not available yet.
+* Python tools live in a dedicated venv at `%USERPROFILE%\.blooper\pyenv` (override with `BLOOPER_HOME`), created by `blooper bootstrap`, with a CUDA build of torch when an NVIDIA GPU is present. Not under AppData: the Microsoft Store Python redirects writes there.

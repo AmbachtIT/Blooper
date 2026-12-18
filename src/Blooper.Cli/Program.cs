@@ -27,7 +27,7 @@ static async Task<int> RunAnalyzeAsync(string[] args, IConsoleLogger log)
 {
     if (args.Length < 2)
     {
-        log.Error("Usage: blooper analyze <song-path> [--model <name>] [--hpss-margin <value>]");
+        log.Error("Usage: blooper analyze <song-path> [options] (see `blooper help`)");
         return 2;
     }
 
@@ -38,7 +38,8 @@ static async Task<int> RunAnalyzeAsync(string[] args, IConsoleLogger log)
         return 2;
     }
 
-    var model = StemSeparator.DefaultModel;
+    var vocalModel = StemSeparator.DefaultVocalModel;
+    var instrumentModel = StemSeparator.DefaultInstrumentModel;
     var hpssMargin = HpssSplitter.DefaultMargin;
     var repetMarginBg = RepetSplitter.DefaultMarginBackground;
     var repetMarginFg = RepetSplitter.DefaultMarginForeground;
@@ -46,7 +47,11 @@ static async Task<int> RunAnalyzeAsync(string[] args, IConsoleLogger log)
     {
         if ((args[i] == "--model" || args[i] == "-m") && i + 1 < args.Length)
         {
-            model = args[++i];
+            instrumentModel = args[++i];
+        }
+        else if (args[i] == "--vocal-model" && i + 1 < args.Length)
+        {
+            vocalModel = args[++i];
         }
         else if (args[i] == "--hpss-margin" && i + 1 < args.Length)
         {
@@ -92,62 +97,55 @@ static async Task<int> RunAnalyzeAsync(string[] args, IConsoleLogger log)
         return 1;
     }
 
-    log.Info($"Analyzing: {path} (model: {model}, hpss-margin: {hpssMargin.ToString("G", CultureInfo.InvariantCulture)}, repet-margin: bg={repetMarginBg.ToString("G", CultureInfo.InvariantCulture)}/fg={repetMarginFg.ToString("G", CultureInfo.InvariantCulture)})");
+    var stemModel = StemSeparator.Describe(vocalModel, instrumentModel);
+    log.Info($"Analyzing: {path} (stems: {stemModel})");
     var sidecar = Decoder.GetDefaultSidecarDir(path);
 
-    var decoder = new Decoder(log);
-    var decoded = await decoder.DecodeAsync(path, sidecar);
-    var decodeLabel = decoded.FromCache ? "cached" : "decoded";
-    log.Info($"  {decodeLabel}: {decoded.Decoded.Path}");
-    log.Info($"  duration: {decoded.Decoded.Duration:c}");
-    log.Info($"  sample rate: {decoded.Decoded.SampleRate} Hz, channels: {decoded.Decoded.ChannelCount}");
+    var decoded = await new Decoder(log).DecodeAsync(path, sidecar);
+    log.Info($"  {(decoded.FromCache ? "cached" : "decoded")}: {decoded.Decoded.Path}");
+    log.Info($"  duration: {decoded.Decoded.Duration:c}, {decoded.Decoded.SampleRate} Hz, {decoded.Decoded.ChannelCount} ch");
 
-    var separator = new StemSeparator(log);
-    var stemsDir = Path.Combine(sidecar, "stems-full");
-    var stems = await separator.SeparateAsync(decoded.Decoded, stemsDir, model);
-    var stemLabel = stems.FromCache ? "cached" : "separated";
-    log.Info($"  {stemLabel} ({stems.Model}): {string.Join(", ", stems.Stems.Keys.OrderBy(k => k))}");
+    var grid = await new MeasureDetector(log).DetectAsync(decoded.Decoded, sidecar);
 
-    var scaleDetector = new ScaleDetector(log);
-    log.Info("Detecting scale (song)…");
-    var songScales = await scaleDetector.AnalyzeAsync(SongHarmonicStems(stems));
-    log.Info($"  song scale: {FormatScales(songScales)}");
+    var stems = await new StemSeparator(log).SeparateAsync(
+        decoded.Decoded, Path.Combine(sidecar, "stems-full"), vocalModel, instrumentModel);
+    log.Info($"  {(stems.FromCache ? "cached" : "separated")} ({stems.Model}): {string.Join(", ", stems.Stems.Keys.Order())}");
 
-    var detector = new MeasureDetector(log);
-    var grid = await detector.DetectAsync(stems.Drums);
-    log.Info($"  BPM: {grid.Bpm:F2}, beats: {grid.BeatTimes.Count}, measures ({grid.BeatsPerMeasure}/beat): {grid.Measures.Count}");
+    var features = await new FeatureExtractor(log).ExtractAsync(
+        decoded.Decoded, stems, MeasureDetector.BeatsJsonPath(sidecar), Path.Combine(sidecar, "features.json"));
+    var tuningCents = features.TuningSemitones * 100;
 
-    var fingerprinter = new MeasureFingerprinter(log);
-    var fingerprints = await fingerprinter.FingerprintAsync(decoded.Decoded, grid.Measures);
+    var songScales = ScaleDetector.Analyze(features);
+    log.Info($"  song scale: {FormatScales(songScales)} (tuning {tuningCents:+0;-0} cents)");
 
-    var segmenter = new ChapterSegmenter(log);
-    var chapters = segmenter.Segment(grid.Measures, fingerprints);
+    var chords = ChordDetector.Detect(features);
+    log.Info($"  chords: {chords.Count(c => c.Label != ChordDetector.NoChord)} chord spans");
+
+    var fingerprints = MeasureFingerprinter.Fingerprint(features, grid.Measures);
+    var chapters = new ChapterSegmenter(log).Segment(grid.Measures, fingerprints);
     log.Info($"  chapters: {chapters.Count}");
-    foreach (var ch in chapters)
-        log.Info($"    [{ch.Index}] {ch.Start:c} - {ch.End:c} ({ch.Measures.Count} measures @ {ch.Bpm:F2} BPM)");
 
-    var perChapter = new PerChapterSeparator(log);
-    var chaptersWithTracks = await perChapter.SeparateAsync(
-        decoded.Decoded, chapters, sidecar, model, hpssMargin, repetMarginBg, repetMarginFg);
-    foreach (var ch in chaptersWithTracks)
-        log.Info($"    [{ch.Index}] tracks: {string.Join(", ", ch.Tracks.Select(t => t.Stem))}");
-
-    log.Info("Detecting scales (per chapter)…");
-    var chaptersWithScales = new List<Chapter>(chaptersWithTracks.Count);
-    foreach (var ch in chaptersWithTracks)
+    var annotated = chapters.Select(ch => ch with
     {
-        var scales = await scaleDetector.AnalyzeAsync(ChapterHarmonicStems(ch));
-        log.Info($"    [{ch.Index}] {FormatScales(scales)}");
-        chaptersWithScales.Add(ch with { Scales = scales });
-    }
+        Scales = ScaleDetector.Analyze(features, ch.Measures.SelectMany(m => MeasureFingerprinter.BeatIndices(features, m))),
+        Chords = ChordDetector.Clip(chords, ch.Start, ch.End),
+    }).ToList();
+    foreach (var ch in annotated)
+        log.Info($"    [{ch.Index}] {ch.Label} {ch.Start:mm\\:ss\\.f}-{ch.End:mm\\:ss\\.f} {ch.Measures.Count,3} measures " +
+                 $"@ {ch.Bpm:F1} BPM, {FormatScales(ch.Scales.Take(1).ToList())}; {FormatChords(ch)}");
+
+    var withTracks = await new ChapterStemSlicer(log).SliceAsync(
+        decoded.Decoded, stems, annotated, sidecar, hpssMargin, repetMarginBg, repetMarginFg);
 
     var manifest = new AnalysisManifest(
         Source: decoded.Source,
         AnalyzedAt: DateTimeOffset.UtcNow,
         AnalyzerVersion: AnalysisManifest.CurrentVersion,
-        Chapters: chaptersWithScales)
+        Chapters: withTracks)
     {
         Scales = songScales,
+        TuningCents = tuningCents,
+        StemModel = stems.Model,
     };
     var manifestPath = Path.Combine(sidecar, "manifest.json");
     await new ManifestWriter(log).WriteAsync(manifest, manifestPath);
@@ -160,9 +158,13 @@ static int PrintHelp()
         blooper - analyze a song into chapters and tracks
 
         Usage:
-          blooper bootstrap                       Check / install required tools (ffmpeg, python, demucs, librosa)
+          blooper bootstrap                       Check / install required tools (ffmpeg, Python env with
+                                                  torch, beat_this, audio-separator, librosa)
           blooper analyze <path> [options]        Analyze an MP3 or WAV.
-            --model <name>                          Demucs model (default: htdemucs_ft). htdemucs_6s adds piano + guitar.
+            --vocal-model <name>                    Vocal separation model (default: BS-RoFormer,
+                                                    model_bs_roformer_ep_317_sdr_12.9755.ckpt).
+            --model <name>                          Instrument model for drums/bass/other (default: htdemucs_ft).
+                                                    htdemucs_6s adds piano + guitar.
             --hpss-margin <value>                   HPSS margin for the other_harmonic / other_percussive split
                                                     (default: 1.0 = librosa soft mask; higher = more aggressive).
             --repet-margin-bg <value>               REPET background-mask margin for other_background (default: 2.0).
@@ -187,28 +189,13 @@ static string FormatScales(IReadOnlyList<ScaleCandidate> scales)
         $"{c.Scale} ({c.Fitness.ToString("F2", CultureInfo.InvariantCulture)})"));
 }
 
-static IReadOnlyList<WaveFile> SongHarmonicStems(StemSet stems)
+static string FormatChords(Chapter chapter)
 {
-    var result = new List<WaveFile>();
-    if (stems.Bass is { } b) result.Add(b);
-    if (stems.Other is { } o) result.Add(o);
-    if (stems.Vocals is { } v) result.Add(v);
-    if (result.Count == 0)
-        throw new InvalidOperationException(
-            $"No harmonic stems (bass/other/vocals) from model '{stems.Model}'.");
-    return result;
-}
-
-static IReadOnlyList<WaveFile> ChapterHarmonicStems(Chapter chapter)
-{
-    var result = chapter.Tracks
-        .Where(t => t.Stem is "bass" or "other" or "vocals")
-        .Select(t => t.Wave)
-        .ToList();
-    if (result.Count == 0)
-        throw new InvalidOperationException(
-            $"Chapter {chapter.Index} has no harmonic stems (bass/other/vocals).");
-    return result;
+    // First chord of each measure, e.g. "C | F | G | C | ...", capped for the log.
+    var perMeasure = chapter.Measures.Select(m =>
+        chapter.Chords.LastOrDefault(c => c.Start <= m.Start + TimeSpan.FromMilliseconds(50))?.Label ?? "?");
+    var shown = perMeasure.Take(8).ToList();
+    return string.Join(" | ", shown) + (chapter.Measures.Count > shown.Count ? " | …" : "");
 }
 
 static void PrintReports(IReadOnlyList<ToolReport> reports, IConsoleLogger log)

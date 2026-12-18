@@ -1,9 +1,14 @@
 using Blooper.Core;
-using Blooper.Tools;
 
 namespace Blooper.Analyzer.Pipeline;
 
-public sealed class ScaleDetector
+/// <summary>
+/// Key estimation: Krumhansl-Kessler profile correlation against a loudness-weighted
+/// sum of the beat-synchronous CQT chroma (tuning-corrected, from features.py).
+/// Constant-Q bins are a semitone wide at every octave, so bass notes land in the
+/// right pitch class; a plain FFT cannot resolve semitones below ~100 Hz.
+/// </summary>
+public static class ScaleDetector
 {
     public const int DefaultTopN = 3;
 
@@ -14,43 +19,25 @@ public sealed class ScaleDetector
     private static readonly double[] KrumhanslMinor =
         { 6.33, 2.68, 3.52, 5.38, 2.60, 3.53, 2.54, 4.75, 3.98, 2.69, 3.34, 3.17 };
 
-    private static readonly string[] TonicNames =
+    internal static readonly string[] TonicNames =
         { "C", "C#", "D", "D#", "E", "F", "F#", "G", "G#", "A", "A#", "B" };
 
-    private const int AnalysisSampleRate = 22050;
-
-    private readonly IConsoleLogger _log;
-
-    public ScaleDetector(IConsoleLogger log)
+    /// <summary>Key candidates for the given beats (all beats if null), best first.</summary>
+    public static IReadOnlyList<ScaleCandidate> Analyze(
+        BeatFeatures features, IEnumerable<int>? beatIndices = null, int topN = DefaultTopN)
     {
-        _log = log;
-    }
-
-    public async Task<IReadOnlyList<ScaleCandidate>> AnalyzeAsync(
-        IReadOnlyList<WaveFile> stems,
-        int topN = DefaultTopN,
-        CancellationToken ct = default)
-    {
-        if (stems.Count == 0)
-            throw new ArgumentException("At least one stem is required.", nameof(stems));
-
-        var buffers = new List<AudioBuffer>(stems.Count);
-        foreach (var stem in stems)
-            buffers.Add(await AudioReader.ReadMonoAsync(stem.Path, AnalysisSampleRate, ct));
-
-        var minLen = buffers.Min(b => b.Samples.Length);
-        var mix = new float[minLen];
-        foreach (var buf in buffers)
+        var loudness = features.HarmonicRmsDb();
+        var chroma = new double[12];
+        foreach (var i in beatIndices ?? Enumerable.Range(0, features.Count))
         {
-            var span = buf.Samples.AsSpan(0, minLen);
-            for (var i = 0; i < minLen; i++) mix[i] += span[i];
+            // Weight each beat by amplitude so near-silent beats don't count.
+            var w = Math.Pow(10, loudness[i] / 20);
+            for (var pc = 0; pc < 12; pc++) chroma[pc] += w * features.Chroma[i][pc];
         }
-
-        var chroma = ChromaProfiler.Profile(mix, AnalysisSampleRate);
         return RankCandidates(chroma, topN);
     }
 
-    private static List<ScaleCandidate> RankCandidates(double[] chroma, int topN)
+    internal static List<ScaleCandidate> RankCandidates(double[] chroma, int topN)
     {
         var candidates = new List<ScaleCandidate>(24);
         for (var tonic = 0; tonic < 12; tonic++)

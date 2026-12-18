@@ -4,29 +4,36 @@ using Blooper.Tools;
 
 namespace Blooper.Analyzer.Pipeline;
 
-public sealed class PerChapterSeparator
+/// <summary>
+/// Cuts the full-song stems at chapter boundaries and runs the `other` sub-splits
+/// (HPSS, REPET) per chapter.
+/// </summary>
+/// <remarks>
+/// Separation runs once on the whole song rather than again per chapter: the models
+/// only look at ~8-second windows, so a chapter-sized input gives them no extra
+/// context, while re-running doubles the cost and adds artifacts at chapter edges.
+/// </remarks>
+public sealed class ChapterStemSlicer
 {
     private const double DurationToleranceSeconds = 0.05;
 
     private readonly IConsoleLogger _log;
-    private readonly StemSeparator _stems;
     private readonly HpssSplitter _hpss;
     private readonly RepetSplitter _repet;
 
-    public PerChapterSeparator(IConsoleLogger log)
+    public ChapterStemSlicer(IConsoleLogger log)
     {
         _log = log;
-        _stems = new StemSeparator(log);
         _hpss = new HpssSplitter(log);
         _repet = new RepetSplitter(log);
         EnvironmentRefresh.RefreshPath();
     }
 
-    public async Task<IReadOnlyList<Chapter>> SeparateAsync(
+    public async Task<IReadOnlyList<Chapter>> SliceAsync(
         WaveFile decoded,
+        StemSet stems,
         IReadOnlyList<Chapter> chapters,
         string sidecarDir,
-        string model = StemSeparator.DefaultModel,
         double hpssMargin = HpssSplitter.DefaultMargin,
         double repetMarginBackground = RepetSplitter.DefaultMarginBackground,
         double repetMarginForeground = RepetSplitter.DefaultMarginForeground,
@@ -35,31 +42,30 @@ public sealed class PerChapterSeparator
         var result = new List<Chapter>(chapters.Count);
         foreach (var chapter in chapters)
         {
-            _log.Info($"Chapter {chapter.Index}: {chapter.Start:c} - {chapter.End:c}");
+            _log.Info($"Chapter {chapter.Index} ({chapter.Label}): {chapter.Start:c} - {chapter.End:c}");
             var chapterDir = Path.Combine(sidecarDir, "chapters", chapter.Index.ToString(CultureInfo.InvariantCulture));
-            Directory.CreateDirectory(chapterDir);
-
-            var sliceWav = await SliceChapterAsync(decoded, chapter, chapterDir, ct);
             var stemsDir = Path.Combine(chapterDir, "stems");
-            var stemSet = await _stems.SeparateAsync(sliceWav, stemsDir, model, ct);
+            Directory.CreateDirectory(stemsDir);
 
-            var tracks = stemSet.Stems
-                .OrderBy(kv => kv.Key, StringComparer.OrdinalIgnoreCase)
-                .Select(kv => new Track(kv.Key, kv.Value))
-                .ToList();
+            await SliceFileAsync(decoded, chapter, Path.Combine(chapterDir, "chapter.wav"), floatOutput: false, ct);
 
-            if (stemSet.Other is { } otherStem)
+            var tracks = new List<Track>();
+            WaveFile? other = null;
+            foreach (var (name, stem) in stems.Stems.OrderBy(kv => kv.Key, StringComparer.OrdinalIgnoreCase))
             {
-                var hpssDir = Path.Combine(stemsDir, "hpss");
-                var hpss = await _hpss.SplitAsync(otherStem, hpssDir, hpssMargin, hpssMargin, ct);
+                var slice = await SliceFileAsync(stem, chapter, Path.Combine(stemsDir, name + ".wav"), floatOutput: true, ct);
+                tracks.Add(new Track(name, slice));
+                if (name.Equals("other", StringComparison.OrdinalIgnoreCase)) other = slice;
+            }
+
+            if (other is not null)
+            {
+                var hpss = await _hpss.SplitAsync(other, Path.Combine(stemsDir, "hpss"), hpssMargin, hpssMargin, ct);
                 tracks.Add(new Track("other_harmonic", hpss.Harmonic));
                 tracks.Add(new Track("other_percussive", hpss.Percussive));
 
-                var repetDir = Path.Combine(stemsDir, "repet");
                 var repet = await _repet.SplitAsync(
-                    otherStem, repetDir,
-                    repetMarginBackground, repetMarginForeground,
-                    ct: ct);
+                    other, Path.Combine(stemsDir, "repet"), repetMarginBackground, repetMarginForeground, ct: ct);
                 tracks.Add(new Track("other_background", repet.Background));
                 tracks.Add(new Track("other_foreground", repet.Foreground));
             }
@@ -69,19 +75,13 @@ public sealed class PerChapterSeparator
         return result;
     }
 
-    private async Task<WaveFile> SliceChapterAsync(
-        WaveFile source, Chapter chapter, string chapterDir, CancellationToken ct)
+    private async Task<WaveFile> SliceFileAsync(
+        WaveFile source, Chapter chapter, string slicePath, bool floatOutput, CancellationToken ct)
     {
-        var slicePath = Path.Combine(chapterDir, "chapter.wav");
         var expectedDuration = chapter.End - chapter.Start;
-
         if (IsSliceCached(source.Path, slicePath, expectedDuration))
-        {
-            _log.Info($"  using cached slice: {slicePath}");
             return await WavProbe.ProbeAsync(slicePath, ct);
-        }
 
-        _log.Info($"  slicing {expectedDuration:c} from {source.Path}");
         var ffmpegArgs = new List<string>
         {
             "-y", "-hide_banner", "-nostats", "-loglevel", "error",
@@ -91,9 +91,10 @@ public sealed class PerChapterSeparator
             "-t", expectedDuration.TotalSeconds.ToString("F6", CultureInfo.InvariantCulture),
             "-ar", Decoder.CanonicalSampleRate.ToString(CultureInfo.InvariantCulture),
             "-ac", Decoder.CanonicalChannels.ToString(CultureInfo.InvariantCulture),
-            "-sample_fmt", Decoder.CanonicalSampleFormat,
-            slicePath,
         };
+        // Stems are float so they keep summing to the mix (no clipping, no requantization).
+        ffmpegArgs.AddRange(floatOutput ? ["-c:a", "pcm_f32le"] : ["-sample_fmt", Decoder.CanonicalSampleFormat]);
+        ffmpegArgs.Add(slicePath);
 
         var result = await ProcessRunner.RunAsync("ffmpeg", ffmpegArgs, ct: ct);
         if (!result.Succeeded)

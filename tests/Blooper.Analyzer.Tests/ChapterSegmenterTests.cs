@@ -108,7 +108,7 @@ public class ChapterSegmenterTests
         ]);
 
         var chapters = new ChapterSegmenter(new TestLogger())
-            .Segment(measures, fps, minChapterMeasures: 2, windowMeasures: 2);
+            .Segment(measures, fps, minChapterMeasures: 2, windowMeasures: 2, phraseMeasures: 1);
 
         Assert.Equal(2, chapters.Count);
         Assert.Equal(3, chapters[0].Measures.Count);
@@ -127,10 +127,53 @@ public class ChapterSegmenterTests
     }
 
     [Fact]
-    public void EnforceMinLengthKeepsValidBoundariesAndDropsShortTail()
+    public void SelectBoundariesPrefersStrongerOfTwoCloseCandidates()
     {
-        var boundaries = ChapterSegmenter.EnforceMinLength([2, 5, 9], totalMeasures: 10, minLength: 4);
-        Assert.Equal(new[] { 5 }, boundaries);
+        // 9 is stronger than 6 but they are only 3 measures apart: keep 9, drop 6.
+        // 2 is too close to the song start; 18 too close to the end.
+        var boundaries = ChapterSegmenter.SelectBoundaries(
+            [(2, 0.9), (6, 0.6), (9, 0.8), (18, 0.9)], totalMeasures: 20, minLength: 4);
+        Assert.Equal(new[] { 9 }, boundaries);
+    }
+
+    [Fact]
+    public void BoundaryOffThePhraseGridIsNotUsed()
+    {
+        // Change at measure 10, which is not a multiple of 4: with the phrase grid
+        // the split moves onto the grid (8 or 12); without it, it lands at 10.
+        var vectors = Enumerable.Range(0, 20).Select(i => i < 10 ? Vec(1, 0, 0) : Vec(0, 0, 1)).ToArray();
+        var (measures, fps) = BuildSynthetic(vectors);
+        var segmenter = new ChapterSegmenter(new TestLogger());
+
+        var onGrid = segmenter.Segment(measures, fps, minChapterMeasures: 4, windowMeasures: 2, phraseMeasures: 4);
+        var free = segmenter.Segment(measures, fps, minChapterMeasures: 4, windowMeasures: 2, phraseMeasures: 1);
+
+        Assert.Equal(2, free.Count);
+        Assert.Equal(10, free[1].Measures[0].Index);
+        Assert.Equal(2, onGrid.Count);
+        Assert.Equal(0, onGrid[1].Measures[0].Index % 2); // phase follows the strongest grid
+    }
+
+    [Fact]
+    public void RepeatedChordProgressionGetsTheSameLabel()
+    {
+        // A A A A B B B B A A A A in harmony; the timbre differs in the repeat
+        // (third dimension), which must not prevent the label match.
+        var harmonyA = new double[] { 1, -1 };
+        var harmonyB = new double[] { -1, 1 };
+        var fps = new List<MeasureFingerprint>();
+        var measures = new List<Measure>();
+        for (var i = 0; i < 24; i++)
+        {
+            var section = (i / 8) switch { 0 => 'A', 1 => 'B', _ => 'A' };
+            var features = section == 'A' ? Vec(1, 0, i >= 16 ? 1 : 0) : Vec(0, 1, 0);
+            fps.Add(new MeasureFingerprint(i, features) { Harmony = section == 'A' ? harmonyA : harmonyB });
+            measures.Add(new Measure(i, TimeSpan.FromSeconds(i * 2), TimeSpan.FromSeconds(i * 2 + 2), 120));
+        }
+
+        var chapters = new ChapterSegmenter(new TestLogger()).Segment(measures, fps);
+
+        Assert.Equal(["A", "B", "A"], chapters.Select(c => c.Label));
     }
 
     [Fact]

@@ -26,8 +26,8 @@ def split(input_path, harmonic_path, percussive_path, margin_h, margin_p):
         h = np.stack(h_channels, axis=-1)
         p = np.stack(p_channels, axis=-1)
 
-    sf.write(harmonic_path, h, sr, subtype="PCM_16")
-    sf.write(percussive_path, p, sr, subtype="PCM_16")
+    sf.write(harmonic_path, h, sr, subtype="FLOAT")
+    sf.write(percussive_path, p, sr, subtype="FLOAT")
 
 
 def main(argv):

@@ -9,4 +9,12 @@ public sealed record Chapter(
     IReadOnlyList<Track> Tracks)
 {
     public IReadOnlyList<ScaleCandidate> Scales { get; init; } = [];
+
+    /// <summary>
+    /// Section label ("A", "B", ...). Chapters that sound alike share a label, so a
+    /// repeated chorus gets the same letter each time it comes back.
+    /// </summary>
+    public string Label { get; init; } = "";
+
+    public IReadOnlyList<ChordSpan> Chords { get; init; } = [];
 }

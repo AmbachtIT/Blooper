@@ -14,13 +14,12 @@ public sealed class RepetSplitter
     public const double DefaultPower = 2.0;
 
     private readonly IConsoleLogger _log;
-    private readonly string _scriptPath;
+    private readonly string _scriptName;
 
     public RepetSplitter(IConsoleLogger log)
     {
         _log = log;
-        _scriptPath = Path.Combine(AppContext.BaseDirectory, "scripts", "repet.py");
-        EnvironmentRefresh.RefreshPath();
+        _scriptName = "repet.py";
     }
 
     public async Task<RepetResult> SplitAsync(
@@ -36,14 +35,11 @@ public sealed class RepetSplitter
         var backgroundPath = Path.Combine(outputDir, "other_background.wav");
         var foregroundPath = Path.Combine(outputDir, "other_foreground.wav");
 
-        if (!File.Exists(_scriptPath))
-            throw new InvalidOperationException($"REPET script not found at {_scriptPath}.");
-
         _log.Info($"  REPET split (margin bg={marginBackground}, fg={marginForeground}, width={widthSeconds}s) on {Path.GetFileName(input.Path)}…");
-        var result = await ProcessRunner.RunAsync(
-            "python",
+        await PythonEnvironment.RunScriptAsync(
+            _scriptName,
             [
-                _scriptPath, input.Path,
+                input.Path,
                 "--background", backgroundPath,
                 "--foreground", foregroundPath,
                 "--margin-bg", marginBackground.ToString("G", CultureInfo.InvariantCulture),
@@ -52,10 +48,6 @@ public sealed class RepetSplitter
                 "--power", power.ToString("G", CultureInfo.InvariantCulture),
             ],
             _log, streamOutput: false, ct);
-
-        if (!result.Succeeded)
-            throw new InvalidOperationException(
-                $"REPET script failed (exit {result.ExitCode}):{Environment.NewLine}{result.Stderr}");
 
         return new RepetResult(
             await WavProbe.ProbeAsync(backgroundPath, ct),

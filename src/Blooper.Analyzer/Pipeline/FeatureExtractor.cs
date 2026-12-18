@@ -1,0 +1,91 @@
+using System.Text.Json;
+using Blooper.Core;
+using Blooper.Tools;
+
+namespace Blooper.Analyzer.Pipeline;
+
+/// <summary>Beat-synchronous features from scripts/features.py.</summary>
+public sealed record BeatFeatures(
+    IReadOnlyList<double> BeatTimes,
+    IReadOnlyList<double[]> Chroma,
+    IReadOnlyList<double[]> Mfcc,
+    IReadOnlyDictionary<string, double[]> StemRmsDb,
+    double TuningSemitones)
+{
+    public int Count => BeatTimes.Count;
+
+    /// <summary>Loudness of the harmonic stems (bass + other) per beat, in dB.</summary>
+    public double[] HarmonicRmsDb()
+    {
+        var result = new double[Count];
+        for (var i = 0; i < Count; i++)
+        {
+            double power = 0;
+            foreach (var name in new[] { "bass", "other" })
+                if (StemRmsDb.TryGetValue(name, out var db)) power += Math.Pow(10, db[i] / 10);
+            result[i] = 10 * Math.Log10(power + 1e-12);
+        }
+        return result;
+    }
+
+    internal static BeatFeatures Parse(string json)
+    {
+        using var doc = JsonDocument.Parse(json);
+        var root = doc.RootElement;
+        static double[] Row(JsonElement e) => e.EnumerateArray().Select(x => x.GetDouble()).ToArray();
+
+        var stems = new Dictionary<string, double[]>(StringComparer.OrdinalIgnoreCase);
+        foreach (var p in root.GetProperty("stem_rms_db").EnumerateObject())
+            stems[p.Name] = Row(p.Value);
+
+        return new BeatFeatures(
+            Row(root.GetProperty("beat_times")),
+            root.GetProperty("chroma").EnumerateArray().Select(Row).ToList(),
+            root.GetProperty("mfcc").EnumerateArray().Select(Row).ToList(),
+            stems,
+            root.GetProperty("tuning").GetDouble());
+    }
+}
+
+public sealed class FeatureExtractor
+{
+    private readonly IConsoleLogger _log;
+
+    public FeatureExtractor(IConsoleLogger log)
+    {
+        _log = log;
+    }
+
+    public async Task<BeatFeatures> ExtractAsync(
+        WaveFile mix, StemSet stems, string beatsJson, string outputPath, CancellationToken ct = default)
+    {
+        var inputs = new[] { mix.Path, beatsJson }.Concat(stems.Stems.Values.Select(s => s.Path));
+        var cached = File.Exists(outputPath)
+            && inputs.All(p => File.GetLastWriteTimeUtc(outputPath) >= File.GetLastWriteTimeUtc(p));
+
+        if (!cached)
+        {
+            _log.Info("Extracting beat-synchronous features (chroma, MFCC, stem loudness)…");
+            var harmonic = new[] { stems.Bass, stems.Other }.OfType<WaveFile>().Select(w => w.Path).ToList();
+            if (harmonic.Count == 0)
+                throw new InvalidOperationException("Feature extraction needs a bass or other stem.");
+
+            await PythonEnvironment.RunScriptAsync(
+                "features.py",
+                [
+                    "--mix", mix.Path,
+                    "--harmonic", .. harmonic,
+                    "--stem", .. stems.Stems.Select(kv => $"{kv.Key}={kv.Value.Path}"),
+                    "--beats", beatsJson,
+                    "--out", outputPath,
+                ],
+                _log, streamOutput: false, ct);
+        }
+        else
+        {
+            _log.Info($"Using cached features: {outputPath}");
+        }
+
+        return BeatFeatures.Parse(await File.ReadAllTextAsync(outputPath, ct));
+    }
+}

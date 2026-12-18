@@ -19,7 +19,7 @@ public class StemSeparatorTests : IDisposable
     }
 
     [Fact]
-    public async Task SeparatesFixtureIntoFourStems()
+    public async Task SeparatesFixtureIntoFourAlignedStems()
     {
         var log = new TestLogger();
         var decoder = new Decoder(log);
@@ -30,13 +30,14 @@ public class StemSeparatorTests : IDisposable
         var stems = await separator.SeparateAsync(decoded.Decoded, stemsDir);
 
         Assert.False(stems.FromCache);
-        Assert.Equal(StemSeparator.DefaultModel, stems.Model);
+        Assert.Equal(StemSeparator.Describe(StemSeparator.DefaultVocalModel, StemSeparator.DefaultInstrumentModel), stems.Model);
         Assert.Contains("drums", stems.Stems.Keys);
         Assert.Contains("bass", stems.Stems.Keys);
         Assert.Contains("vocals", stems.Stems.Keys);
         Assert.Contains("other", stems.Stems.Keys);
         Assert.True(File.Exists(stems.Drums.Path));
         Assert.InRange(stems.Drums.Duration.TotalSeconds, 14.0, 16.0);
+        Assert.Equal(decoded.Decoded.Duration.TotalSeconds, stems.Drums.Duration.TotalSeconds, 2);
     }
 
     [Fact]
