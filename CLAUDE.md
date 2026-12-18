@@ -5,6 +5,7 @@ Blooper (Bram's looper) is an app that will help me play and create music.
 * Song: The source song is a simple MP3 or WAV file
 * Wave file: A single sound that can be played
 * Chapter: The song will be divided into multiple chapters. Each chapter is a slice of the song with a consistent BPM and sound.
+* Lyrics: Optional, supplied by the user as `.lrc` (timed per line, optionally per word) or `.txt` (untimed), passed with `--lyrics` or found next to the song. Timed lines are also attached to the chapter they start in.
 
 ## Architecture
 * Analyzer: Takes a song as input and breaks it up into chapters and tracks.

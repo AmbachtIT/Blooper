@@ -69,6 +69,52 @@ public class ManifestWriterTests : IDisposable
     }
 
     [Fact]
+    public async Task RoundTripPreservesLyrics()
+    {
+        var manifestPath = Path.Combine(_workDir, "manifest.json");
+        var line = new LyricLine("First line", TimeSpan.FromSeconds(12.5), TimeSpan.FromSeconds(15))
+        {
+            Words = [new LyricWord("First", TimeSpan.FromSeconds(12.5), TimeSpan.FromSeconds(13)),
+                     new LyricWord("line", TimeSpan.FromSeconds(13), null)],
+        };
+        var untimed = new LyricLine("No timing", null, null);
+        var lyrics = new Lyrics("song.lrc", [line, untimed])
+        {
+            Tags = new Dictionary<string, string> { ["ar"] = "Test Artist" },
+        };
+        var sample = BuildSample();
+        var original = sample with
+        {
+            Lyrics = lyrics,
+            Chapters = [sample.Chapters[0] with { Lyrics = [line] }],
+        };
+
+        await new ManifestWriter(new TestLogger()).WriteAsync(original, manifestPath);
+        var loaded = await ManifestWriter.ReadAsync(manifestPath);
+
+        Assert.NotNull(loaded.Lyrics);
+        Assert.Equal("Test Artist", loaded.Lyrics.Tags["ar"]);
+        Assert.Equal(2, loaded.Lyrics.Lines.Count);
+        Assert.Equal(TimeSpan.FromSeconds(12.5), loaded.Lyrics.Lines[0].Start);
+        Assert.Null(loaded.Lyrics.Lines[1].Start);
+        Assert.Equal(2, loaded.Lyrics.Lines[0].Words.Count);
+        Assert.Null(loaded.Lyrics.Lines[0].Words[1].End);
+        Assert.Equal("First line", loaded.Chapters[0].Lyrics.Single().Text);
+    }
+
+    [Fact]
+    public async Task ManifestWithoutLyricsReadsAsNull()
+    {
+        var manifestPath = Path.Combine(_workDir, "manifest.json");
+        await new ManifestWriter(new TestLogger()).WriteAsync(BuildSample(), manifestPath);
+
+        var loaded = await ManifestWriter.ReadAsync(manifestPath);
+
+        Assert.Null(loaded.Lyrics);
+        Assert.Empty(loaded.Chapters[0].Lyrics);
+    }
+
+    [Fact]
     public async Task WriteCreatesParentDirectory()
     {
         var manifestPath = Path.Combine(_workDir, "nested", "deeply", "manifest.json");

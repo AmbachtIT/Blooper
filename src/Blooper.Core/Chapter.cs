@@ -17,4 +17,7 @@ public sealed record Chapter(
     public string Label { get; init; } = "";
 
     public IReadOnlyList<ChordSpan> Chords { get; init; } = [];
+
+    /// <summary>The timed lyric lines that start in this chapter (empty for untimed lyrics).</summary>
+    public IReadOnlyList<LyricLine> Lyrics { get; init; } = [];
 }

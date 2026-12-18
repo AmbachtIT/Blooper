@@ -10,6 +10,7 @@ return command switch
 {
     "bootstrap" => await RunBootstrapAsync(log),
     "analyze" => await RunAnalyzeAsync(args, log),
+    "lyrics" => await RunLyricsAsync(args, log),
     "help" or "-h" or "--help" => PrintHelp(),
     _ => Unknown(command),
 };
@@ -43,8 +44,20 @@ static async Task<int> RunAnalyzeAsync(string[] args, IConsoleLogger log)
     var hpssMargin = HpssSplitter.DefaultMargin;
     var repetMarginBg = RepetSplitter.DefaultMarginBackground;
     var repetMarginFg = RepetSplitter.DefaultMarginForeground;
+    string? lyricsPath = null;
     for (var i = 2; i < args.Length; i++)
     {
+        if (args[i] == "--lyrics" && i + 1 < args.Length)
+        {
+            lyricsPath = args[++i];
+            if (!File.Exists(lyricsPath))
+            {
+                log.Error($"Lyrics file not found: {lyricsPath}");
+                return 2;
+            }
+            continue;
+        }
+
         if ((args[i] == "--model" || args[i] == "-m") && i + 1 < args.Length)
         {
             instrumentModel = args[++i];
@@ -147,9 +160,61 @@ static async Task<int> RunAnalyzeAsync(string[] args, IConsoleLogger log)
         TuningCents = tuningCents,
         StemModel = stems.Model,
     };
+    manifest = WithLyrics(manifest, await LoadLyricsAsync(lyricsPath ?? LyricsReader.FindNextTo(path), log));
     var manifestPath = Path.Combine(sidecar, "manifest.json");
     await new ManifestWriter(log).WriteAsync(manifest, manifestPath);
     return 0;
+}
+
+static async Task<int> RunLyricsAsync(string[] args, IConsoleLogger log)
+{
+    if (args.Length < 2 || args.Length > 3)
+    {
+        log.Error("Usage: blooper lyrics <song-path> [<lyrics-file>]");
+        return 2;
+    }
+
+    var songPath = args[1];
+    var manifestPath = Path.Combine(Decoder.GetDefaultSidecarDir(songPath), "manifest.json");
+    if (!File.Exists(manifestPath))
+    {
+        log.Error($"No analysis found at {manifestPath}. Run `blooper analyze {songPath}` first.");
+        return 2;
+    }
+
+    var lyricsPath = args.Length == 3 ? args[2] : LyricsReader.FindNextTo(songPath);
+    if (lyricsPath is null || !File.Exists(lyricsPath))
+    {
+        log.Error(lyricsPath is null
+            ? $"No lyrics file given and none found next to the song ({string.Join(" / ", LyricsReader.Extensions)})."
+            : $"Lyrics file not found: {lyricsPath}");
+        return 2;
+    }
+
+    var manifest = await ManifestWriter.ReadAsync(manifestPath);
+    manifest = WithLyrics(manifest, await LoadLyricsAsync(lyricsPath, log));
+    await new ManifestWriter(log).WriteAsync(manifest, manifestPath);
+    return 0;
+}
+
+static async Task<Lyrics?> LoadLyricsAsync(string? path, IConsoleLogger log)
+{
+    if (path is null) return null;
+    var (lyrics, warnings) = await LyricsReader.ReadAsync(path);
+    foreach (var w in warnings) log.Warn($"  lyrics: {w}");
+    var words = lyrics.Lines.Sum(l => l.Words.Count);
+    log.Info($"  lyrics: {lyrics.Lines.Count} lines from {Path.GetFileName(path)}" +
+             (lyrics.IsTimed ? $", timed{(words > 0 ? $" (incl. {words} timed words)" : "")}" : ", untimed"));
+    return lyrics;
+}
+
+static AnalysisManifest WithLyrics(AnalysisManifest manifest, Lyrics? lyrics)
+{
+    var chapters = manifest.Chapters.Select((ch, i) => ch with
+    {
+        Lyrics = LyricsReader.ForChapter(lyrics, ch, isFirst: i == 0, isLast: i == manifest.Chapters.Count - 1),
+    }).ToList();
+    return manifest with { Lyrics = lyrics, Chapters = chapters };
 }
 
 static int PrintHelp()
@@ -170,6 +235,9 @@ static int PrintHelp()
             --repet-margin-bg <value>               REPET background-mask margin for other_background (default: 2.0).
             --repet-margin-fg <value>               REPET foreground-mask margin for other_foreground (default: 10.0).
                                                     Higher margins = stricter separation but more residual loss.
+            --lyrics <file>                         Lyrics file: .lrc (timed, optionally per word) or .txt (untimed).
+                                                    Default: <song>.lrc or <song>.txt next to the song, if present.
+          blooper lyrics <path> [<file>]          Add or replace lyrics in an existing analysis (no re-analysis).
           blooper help                            Show this help
         """);
     return 0;
