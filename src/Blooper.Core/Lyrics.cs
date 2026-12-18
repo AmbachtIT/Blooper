@@ -1,8 +1,23 @@
+using System.Text.Json.Serialization;
+
 namespace Blooper.Core;
 
-/// <summary>Song lyrics, from a user-supplied .lrc (timed) or .txt (untimed) file.</summary>
+/// <summary>
+/// Song lyrics: from a user-supplied .lrc (timed) or .txt (untimed) file, a .txt file
+/// aligned to the vocals by speech recognition, or transcribed from the vocals.
+/// SourcePath is the lyrics file, or the vocal stem for transcribed lyrics.
+/// </summary>
 public sealed record Lyrics(string SourcePath, IReadOnlyList<LyricLine> Lines)
 {
+    /// <summary>How the lyrics and their timing were obtained.</summary>
+    public LyricsOrigin Origin { get; init; } = LyricsOrigin.File;
+
+    /// <summary>Speech recognition model used for transcription or alignment, if any.</summary>
+    public string? RecognitionModel { get; init; }
+
+    /// <summary>Language code (e.g. "en") detected by speech recognition, if any.</summary>
+    public string? Language { get; init; }
+
     /// <summary>Tags from the LRC header, e.g. "ar" (artist), "ti" (title), "al" (album).</summary>
     public IReadOnlyDictionary<string, string> Tags { get; init; } = new Dictionary<string, string>();
 
@@ -10,8 +25,9 @@ public sealed record Lyrics(string SourcePath, IReadOnlyList<LyricLine> Lines)
 }
 
 /// <summary>
-/// One line of lyrics. Start is null when the line has no timing. End is the start
-/// of the next timed line (or of an empty LRC "end marker" line), null for the last.
+/// One line of lyrics. Start is null when the line has no timing. End is when the
+/// line ends: for LRC the start of the next timed line (or of an empty "end marker"
+/// line), null for the last; for recognized timing, the end of the last word.
 /// </summary>
 public sealed record LyricLine(string Text, TimeSpan? Start, TimeSpan? End)
 {
@@ -20,3 +36,14 @@ public sealed record LyricLine(string Text, TimeSpan? Start, TimeSpan? End)
 }
 
 public sealed record LyricWord(string Text, TimeSpan Start, TimeSpan? End);
+
+[JsonConverter(typeof(JsonStringEnumConverter<LyricsOrigin>))]
+public enum LyricsOrigin
+{
+    /// <summary>Text and timing (if any) come from the user's lyrics file.</summary>
+    File,
+    /// <summary>Text from the user's file, timing from speech recognition on the vocals.</summary>
+    FileAligned,
+    /// <summary>Text and timing from speech recognition on the vocals.</summary>
+    Transcribed,
+}

@@ -44,18 +44,13 @@ static async Task<int> RunAnalyzeAsync(string[] args, IConsoleLogger log)
     var hpssMargin = HpssSplitter.DefaultMargin;
     var repetMarginBg = RepetSplitter.DefaultMarginBackground;
     var repetMarginFg = RepetSplitter.DefaultMarginForeground;
-    string? lyricsPath = null;
+    var lyricsOptions = new LyricsOptions();
     for (var i = 2; i < args.Length; i++)
     {
-        if (args[i] == "--lyrics" && i + 1 < args.Length)
+        switch (TryParseLyricsOption(args, ref i, ref lyricsOptions, log))
         {
-            lyricsPath = args[++i];
-            if (!File.Exists(lyricsPath))
-            {
-                log.Error($"Lyrics file not found: {lyricsPath}");
-                return 2;
-            }
-            continue;
+            case true: continue;
+            case null: return 2;
         }
 
         if ((args[i] == "--model" || args[i] == "-m") && i + 1 < args.Length)
@@ -160,7 +155,10 @@ static async Task<int> RunAnalyzeAsync(string[] args, IConsoleLogger log)
         TuningCents = tuningCents,
         StemModel = stems.Model,
     };
-    manifest = WithLyrics(manifest, await LoadLyricsAsync(lyricsPath ?? LyricsReader.FindNextTo(path), log));
+    var lyrics = await ResolveLyricsAsync(
+        lyricsOptions with { FilePath = lyricsOptions.FilePath ?? LyricsReader.FindNextTo(path) },
+        stems.Vocals, sidecar, log);
+    manifest = WithLyrics(manifest with { Stems = StemTracks(stems) }, lyrics);
     var manifestPath = Path.Combine(sidecar, "manifest.json");
     await new ManifestWriter(log).WriteAsync(manifest, manifestPath);
     return 0;
@@ -168,45 +166,136 @@ static async Task<int> RunAnalyzeAsync(string[] args, IConsoleLogger log)
 
 static async Task<int> RunLyricsAsync(string[] args, IConsoleLogger log)
 {
-    if (args.Length < 2 || args.Length > 3)
+    if (args.Length < 2)
     {
-        log.Error("Usage: blooper lyrics <song-path> [<lyrics-file>]");
+        log.Error("Usage: blooper lyrics <song-path> [<lyrics-file>] [--no-auto-lyrics] [--lyrics-model <m>] [--lyrics-language <code>]");
         return 2;
     }
 
     var songPath = args[1];
-    var manifestPath = Path.Combine(Decoder.GetDefaultSidecarDir(songPath), "manifest.json");
+    var sidecar = Decoder.GetDefaultSidecarDir(songPath);
+    var manifestPath = Path.Combine(sidecar, "manifest.json");
     if (!File.Exists(manifestPath))
     {
         log.Error($"No analysis found at {manifestPath}. Run `blooper analyze {songPath}` first.");
         return 2;
     }
 
-    var lyricsPath = args.Length == 3 ? args[2] : LyricsReader.FindNextTo(songPath);
-    if (lyricsPath is null || !File.Exists(lyricsPath))
+    var options = new LyricsOptions();
+    for (var i = 2; i < args.Length; i++)
     {
-        log.Error(lyricsPath is null
-            ? $"No lyrics file given and none found next to the song ({string.Join(" / ", LyricsReader.Extensions)})."
-            : $"Lyrics file not found: {lyricsPath}");
+        switch (TryParseLyricsOption(args, ref i, ref options, log))
+        {
+            case true: continue;
+            case null: return 2;
+        }
+        if (options.FilePath is null && !args[i].StartsWith("--", StringComparison.Ordinal) && File.Exists(args[i]))
+        {
+            options = options with { FilePath = args[i] };
+            continue;
+        }
+        log.Error($"Unknown option or missing file: {args[i]}");
+        return 2;
+    }
+    options = options with { FilePath = options.FilePath ?? LyricsReader.FindNextTo(songPath) };
+
+    var manifest = await ManifestWriter.ReadAsync(manifestPath);
+    var vocalsTrack = manifest.Stems.FirstOrDefault(t => t.Stem == "vocals");
+    if (options.Auto && vocalsTrack is null)
+        log.Warn("  This analysis predates full-song stems in the manifest; re-run `blooper analyze` to enable lyric recognition.");
+
+    if (options.FilePath is null && (!options.Auto || vocalsTrack is null))
+    {
+        log.Error($"No lyrics file given or found next to the song ({string.Join(" / ", LyricsReader.Extensions)}).");
         return 2;
     }
 
-    var manifest = await ManifestWriter.ReadAsync(manifestPath);
-    manifest = WithLyrics(manifest, await LoadLyricsAsync(lyricsPath, log));
+    var lyrics = await ResolveLyricsAsync(options, vocalsTrack?.Wave, sidecar, log);
+    manifest = WithLyrics(manifest, lyrics);
     await new ManifestWriter(log).WriteAsync(manifest, manifestPath);
     return 0;
 }
 
-static async Task<Lyrics?> LoadLyricsAsync(string? path, IConsoleLogger log)
+/// <summary>
+/// Parses a lyrics option at args[i]. true: consumed (i advanced past its value);
+/// false: not a lyrics option; null: invalid (error logged).
+/// </summary>
+static bool? TryParseLyricsOption(string[] args, ref int i, ref LyricsOptions options, IConsoleLogger log)
 {
-    if (path is null) return null;
-    var (lyrics, warnings) = await LyricsReader.ReadAsync(path);
-    foreach (var w in warnings) log.Warn($"  lyrics: {w}");
-    var words = lyrics.Lines.Sum(l => l.Words.Count);
-    log.Info($"  lyrics: {lyrics.Lines.Count} lines from {Path.GetFileName(path)}" +
-             (lyrics.IsTimed ? $", timed{(words > 0 ? $" (incl. {words} timed words)" : "")}" : ", untimed"));
-    return lyrics;
+    switch (args[i])
+    {
+        case "--lyrics" when i + 1 < args.Length:
+            if (!File.Exists(args[i + 1]))
+            {
+                log.Error($"Lyrics file not found: {args[i + 1]}");
+                return null;
+            }
+            options = options with { FilePath = args[++i] };
+            return true;
+        case "--no-auto-lyrics":
+            options = options with { Auto = false };
+            return true;
+        case "--lyrics-model" when i + 1 < args.Length:
+            options = options with { Model = args[++i] };
+            return true;
+        case "--lyrics-language" when i + 1 < args.Length:
+            options = options with { Language = args[++i] };
+            return true;
+        default:
+            return false;
+    }
 }
+
+/// <summary>
+/// Where lyrics come from:
+/// timed file -> as is; untimed file -> timing from speech recognition (unless
+/// --no-auto-lyrics); no file -> transcribed from the vocals (unless --no-auto-lyrics).
+/// </summary>
+static async Task<Lyrics?> ResolveLyricsAsync(LyricsOptions options, WaveFile? vocals, string sidecar, IConsoleLogger log)
+{
+    Lyrics? fromFile = null;
+    if (options.FilePath is { } path)
+    {
+        var (lyrics, warnings) = await LyricsReader.ReadAsync(path);
+        foreach (var w in warnings) log.Warn($"  lyrics: {w}");
+        var words = lyrics.Lines.Sum(l => l.Words.Count);
+        log.Info($"  lyrics: {lyrics.Lines.Count} lines from {Path.GetFileName(path)}" +
+                 (lyrics.IsTimed ? $", timed{(words > 0 ? $" (incl. {words} timed words)" : "")}" : ", untimed"));
+        if (lyrics.IsTimed || !options.Auto || vocals is null) return lyrics;
+        fromFile = lyrics;
+    }
+    else if (!options.Auto || vocals is null)
+    {
+        return null;
+    }
+
+    var transcript = await new LyricsTranscriber(log).TranscribeAsync(vocals, sidecar, options.Model, options.Language);
+    var recognizedWords = transcript.Words.Count;
+
+    if (fromFile is not null)
+    {
+        if (recognizedWords == 0)
+        {
+            log.Warn("  lyrics: no words recognized in the vocals; keeping the lyrics untimed.");
+            return fromFile;
+        }
+        var (aligned, matched) = LyricsAligner.Align(fromFile, transcript);
+        log.Info($"  lyrics: aligned to {recognizedWords} recognized words; {matched:P0} of the file's words matched, " +
+                 $"{aligned.Lines.Count(l => l.Start is not null)}/{aligned.Lines.Count} lines timed");
+        if (matched < 0.3)
+            log.Warn("  lyrics: few words matched — does the lyrics file belong to this recording?");
+        return aligned;
+    }
+
+    var transcribed = LyricsTranscriber.ToLyrics(transcript, vocals.Path);
+    log.Info(transcribed is null
+        ? "  lyrics: no vocals recognized (instrumental?)"
+        : $"  lyrics: transcribed {transcribed.Lines.Count} lines, {recognizedWords} words ({transcript.Language})");
+    return transcribed;
+}
+
+static IReadOnlyList<Track> StemTracks(StemSet stems)
+    => stems.Stems.OrderBy(kv => kv.Key, StringComparer.OrdinalIgnoreCase).Select(kv => new Track(kv.Key, kv.Value)).ToList();
 
 static AnalysisManifest WithLyrics(AnalysisManifest manifest, Lyrics? lyrics)
 {
@@ -237,7 +326,13 @@ static int PrintHelp()
                                                     Higher margins = stricter separation but more residual loss.
             --lyrics <file>                         Lyrics file: .lrc (timed, optionally per word) or .txt (untimed).
                                                     Default: <song>.lrc or <song>.txt next to the song, if present.
-          blooper lyrics <path> [<file>]          Add or replace lyrics in an existing analysis (no re-analysis).
+                                                    Without a file, lyrics are recognized from the vocal stem (Whisper);
+                                                    an untimed .txt gets its timing that way.
+            --no-auto-lyrics                        Don't use speech recognition for lyrics.
+            --lyrics-model <name>                   Whisper model (default: turbo; e.g. large-v3, medium, small).
+            --lyrics-language <code>                Language of the lyrics, e.g. en (default: auto-detect).
+          blooper lyrics <path> [<file>] [opts]   Add or replace lyrics in an existing analysis (no re-analysis);
+                                                  takes the same lyrics options.
           blooper help                            Show this help
         """);
     return 0;
@@ -283,3 +378,9 @@ static void PrintReports(IReadOnlyList<ToolReport> reports, IConsoleLogger log)
         else log.Error(line);
     }
 }
+
+sealed record LyricsOptions(
+    string? FilePath = null,
+    bool Auto = true,
+    string Model = LyricsTranscriber.DefaultModel,
+    string? Language = null);

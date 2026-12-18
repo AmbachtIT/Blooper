@@ -18,13 +18,18 @@ public sealed class ToolBootstrap
         "librosa", "soundfile",
         // audio-separator imports audioread, which librosa >= 1.0 no longer pulls in.
         "audioread",
+        // Lyrics transcription / alignment.
+        "openai-whisper",
         BeatThisPackage,
     ];
+
+    private static readonly string[] RequiredDistributions =
+        ["beat-this", "librosa", "soundfile", "audioread", "openai-whisper", "audio-separator"];
 
     private const string ProbeScript = """
         import json, importlib.metadata as md
         out = {}
-        for dist in ["torch", "beat-this", "audio-separator", "librosa", "soundfile", "audioread"]:
+        for dist in ["torch", "beat-this", "audio-separator", "librosa", "soundfile", "audioread", "openai-whisper"]:
             try: out[dist] = md.version(dist)
             except md.PackageNotFoundError: out[dist] = None
         try:
@@ -120,15 +125,10 @@ public sealed class ToolBootstrap
         var before = await ProbePackagesAsync(ct);
         var installedSomething = false;
 
-        var missingBase = before is null
-            || before.Version("beat-this") is null
-            || before.Version("librosa") is null
-            || before.Version("soundfile") is null
-            || before.Version("audioread") is null
-            || before.Version("audio-separator") is null;
+        var missingBase = before is null || RequiredDistributions.Any(d => before.Version(d) is null);
         if (missingBase)
         {
-            _log.Info("Installing Python packages (beat_this, audio-separator, librosa). This can take a few minutes…");
+            _log.Info("Installing Python packages (beat_this, audio-separator, librosa, whisper). This can take a few minutes…");
             var separatorPackage = hasGpu ? "audio-separator[gpu]" : "audio-separator[cpu]";
             if (!await PipAsync(["install", .. BasePackages, separatorPackage], ct))
                 return [new ToolReport("python packages", ToolState.Missing, null, "pip install failed. See output above.")];
@@ -163,7 +163,8 @@ public sealed class ToolBootstrap
             ? new ToolReport("torch", state, $"torch {tv}", device)
             : new ToolReport("torch", ToolState.Missing, null, probe.TorchError ?? "not installed.");
 
-        return [torch, Package("beat_this", "beat-this"), Package("audio-separator", "audio-separator"), Package("librosa", "librosa")];
+        return [torch, Package("beat_this", "beat-this"), Package("audio-separator", "audio-separator"),
+            Package("librosa", "librosa"), Package("whisper", "openai-whisper")];
     }
 
     private sealed record PackageProbe(Dictionary<string, JsonElement> Raw)

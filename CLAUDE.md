@@ -5,7 +5,7 @@ Blooper (Bram's looper) is an app that will help me play and create music.
 * Song: The source song is a simple MP3 or WAV file
 * Wave file: A single sound that can be played
 * Chapter: The song will be divided into multiple chapters. Each chapter is a slice of the song with a consistent BPM and sound.
-* Lyrics: Optional, supplied by the user as `.lrc` (timed per line, optionally per word) or `.txt` (untimed), passed with `--lyrics` or found next to the song. Timed lines are also attached to the chapter they start in.
+* Lyrics: Optional. From a user file (`.lrc`, timed per line and optionally per word, or untimed `.txt`; passed with `--lyrics` or found next to the song), or recognized from the vocal stem with Whisper when there is no file. An untimed `.txt` gets its timing from recognition (the user's text is kept). Timed lines are also attached to the chapter they start in.
 
 ## Architecture
 * Analyzer: Takes a song as input and breaks it up into chapters and tracks.
@@ -16,6 +16,7 @@ Blooper (Bram's looper) is an app that will help me play and create music.
 * Then, divide the song into chapters that each consist of a whole number of measures. Boundaries fall on 4-bar phrases; chapters with the same chord progression share a label (A, B, A...).
 * For each chapter, slice the full-song stems at the chapter boundaries (separation is not re-run per chapter: the models only see ~8 s windows, so re-running adds cost and edge artifacts, not quality). The `other` slice is further split with HPSS and REPET.
 * Detect key and per-beat chords from constant-Q chroma of the harmonic stems.
+* Recognize lyrics (Whisper turbo, word timestamps) on the vocal stem, or align the user's untimed lyrics to the recognized words.
 * Finally, aggregate the song into a grid with chapters and tracks.
 
 ## Stack
