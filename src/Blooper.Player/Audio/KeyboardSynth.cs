@@ -1,0 +1,164 @@
+using System.Collections.Concurrent;
+using System.IO;
+using MeltySynth;
+using NAudio.CoreAudioApi;
+using NAudio.Wave;
+
+namespace Blooper.Player.Audio;
+
+/// <summary>A sound in the SoundFont: GM bank and program (bank 128: a drum kit).</summary>
+public sealed record SoundPreset(string Name, int Bank, int Program)
+{
+    public bool IsDrumKit => Bank >= 128;
+
+    // General MIDI families, 8 programs each
+    private static readonly string[] Families =
+    [
+        "Piano", "Chromatic percussion", "Organ", "Guitar", "Bass", "Strings", "Ensemble", "Brass",
+        "Reed", "Pipe", "Synth lead", "Synth pad", "Synth effects", "Ethnic", "Percussive", "Sound effects",
+    ];
+
+    public string Family => IsDrumKit ? "Drum kits" : Families[Math.Clamp(Program / 8, 0, 15)];
+}
+
+/// <summary>
+/// Plays the MIDI keyboard through a SoundFont (MeltySynth), on its own WASAPI output with a short
+/// buffer: the song's output buffers 100 ms, too late for playing. Notes can be shifted (In C).
+/// </summary>
+/// <remarks>
+/// MeltySynth is not thread-safe: the MIDI thread and the UI only queue messages, which the audio
+/// thread applies before each block it renders.
+/// </remarks>
+public sealed class KeyboardSynth : ISampleProvider, IDisposable
+{
+    public const int OutputLatencyMs = 20;
+    private const float MakeUpGain = 10;
+    private const int Melodic = 0, Drums = 9;  // MIDI channels (drum kits play on channel 10)
+
+    private readonly Synthesizer _synth;
+    private readonly ConcurrentQueue<(int Channel, int Command, int Data1, int Data2)> _queue = new();
+    private readonly Dictionary<int, (int Channel, int Key)> _sounding = [];  // played key -> what it sounds as
+    private float[] _left = [], _right = [];
+    private WasapiOut? _output;
+    private volatile int _transpose;
+    private volatile int _channel = Melodic;
+
+    public string FontPath { get; }
+    public string FontName { get; }
+    public IReadOnlyList<SoundPreset> Presets { get; }
+    public SoundPreset? Preset { get; private set; }
+    public WaveFormat WaveFormat { get; }
+
+    public KeyboardSynth(string fontPath, int sampleRate = 48000)
+    {
+        FontPath = fontPath;
+        var font = new SoundFont(fontPath);
+        FontName = string.IsNullOrWhiteSpace(font.Info.BankName) ? Path.GetFileNameWithoutExtension(fontPath) : font.Info.BankName.Trim();
+        Presets = font.Presets
+            .Select(p => new SoundPreset(p.Name.Trim(), p.BankNumber, p.PatchNumber))
+            .OrderBy(p => p.IsDrumKit).ThenBy(p => p.Program).ThenBy(p => p.Bank)
+            .ToList();
+        _synth = new Synthesizer(font, new SynthesizerSettings(sampleRate) { BlockSize = 64, MaximumPolyphony = 64 });
+        WaveFormat = WaveFormat.CreateIeeeFloatWaveFormat(sampleRate, 2);
+    }
+
+    /// <summary>Semitones every played note is shifted by (In C: playing C sounds the song's key).</summary>
+    public int Transpose
+    {
+        get => _transpose;
+        set => _transpose = value;  // held notes keep their pitch: their note-offs use what they sounded as
+    }
+
+    public float Volume { get; set; } = 0.8f;
+
+    public void Start()
+    {
+        if (_output is not null) return;
+        _output = new WasapiOut(AudioClientShareMode.Shared, useEventSync: true, OutputLatencyMs);
+        _output.Init(this);
+        _output.Play();
+    }
+
+    public void Select(SoundPreset preset)
+    {
+        Preset = preset;
+        var channel = preset.IsDrumKit ? Drums : Melodic;
+        _channel = channel;
+        _queue.Enqueue((channel, 0xB0, 0, preset.IsDrumKit ? 0 : preset.Bank));  // bank select (MSB)
+        _queue.Enqueue((channel, 0xC0, preset.Program, 0));
+    }
+
+    /// <summary>A key from the MIDI thread: velocity 0 is a key going up.</summary>
+    public void Note(int key, int velocity) => _queue.Enqueue((-1, velocity > 0 ? 0x90 : 0x80, key, velocity));
+
+    /// <summary>Controllers (sustain pedal, modulation) and pitch bend from the keyboard.</summary>
+    public void Control(int command, int data1, int data2) => _queue.Enqueue((-2, command, data1, data2));
+
+    public void AllNotesOff() => _queue.Enqueue((-3, 0, 0, 0));
+
+    /// <summary>Plays keys as they are (no transposing) for a moment: to hear a sound without a keyboard.</summary>
+    public async Task AuditionAsync(IReadOnlyList<int> keys, int milliseconds = 1400)
+    {
+        foreach (var key in keys) _queue.Enqueue((-4, 0x90, key, 90));
+        await Task.Delay(milliseconds);
+        foreach (var key in keys) _queue.Enqueue((-4, 0x80, key, 0));
+    }
+
+    public int Read(float[] buffer, int offset, int count)
+    {
+        while (_queue.TryDequeue(out var m)) Apply(m);
+        var frames = count / 2;
+        if (_left.Length < frames) { _left = new float[frames]; _right = new float[frames]; }
+        _synth.Render(_left.AsSpan(0, frames), _right.AsSpan(0, frames));
+        // MeltySynth plays a GM font about 20 dB below a mastered song: make that up, and round off
+        // peaks (tanh) instead of clipping when many keys and the pedal pile up
+        var gain = Volume * MakeUpGain;
+        for (var i = 0; i < frames; i++)
+        {
+            buffer[offset + 2 * i] = MathF.Tanh(_left[i] * gain);
+            buffer[offset + 2 * i + 1] = MathF.Tanh(_right[i] * gain);
+        }
+        return count;
+    }
+
+    private void Apply((int Channel, int Command, int Data1, int Data2) m)
+    {
+        switch (m.Channel)
+        {
+            case -1 when m.Command == 0x90:
+            {
+                if (_sounding.Remove(m.Data1, out var old)) _synth.NoteOff(old.Channel, old.Key);
+                var channel = _channel;
+                var key = channel == Drums ? m.Data1 : Math.Clamp(m.Data1 + _transpose, 0, 127);
+                _sounding[m.Data1] = (channel, key);
+                _synth.NoteOn(channel, key, m.Data2);
+                break;
+            }
+            case -1:
+                if (_sounding.Remove(m.Data1, out var playing)) _synth.NoteOff(playing.Channel, playing.Key);
+                break;
+            case -2:
+                _synth.ProcessMidiMessage(_channel, m.Command, m.Data1, m.Data2);
+                break;
+            case -4 when m.Command == 0x90:
+                _synth.NoteOn(_channel, m.Data1, m.Data2);
+                break;
+            case -4:
+                _synth.NoteOff(_channel, m.Data1);
+                break;
+            case -3:
+                _synth.NoteOffAll(immediate: false);
+                _sounding.Clear();
+                break;
+            default:
+                _synth.ProcessMidiMessage(m.Channel, m.Command, m.Data1, m.Data2);
+                break;
+        }
+    }
+
+    public void Dispose()
+    {
+        _output?.Stop();
+        _output?.Dispose();
+    }
+}

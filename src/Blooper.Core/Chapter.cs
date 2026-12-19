@@ -35,4 +35,7 @@ public sealed record Chapter(
 
     /// <summary>Stems left out of <see cref="Tracks"/> because they are (near-)silent in this chapter.</summary>
     public IReadOnlyList<string> SilentStems { get; init; } = [];
+
+    /// <summary>Per stem, the SoundFont presets that sound most like it here, best first (see <see cref="AnalysisManifest.SoundFont"/>).</summary>
+    public IReadOnlyList<SoundSuggestion> Sounds { get; init; } = [];
 }

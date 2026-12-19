@@ -3,6 +3,7 @@ using System.Diagnostics;
 using System.Text.Json;
 using Blooper.Analyzer.Library;
 using Blooper.Analyzer.Pipeline;
+using Blooper.Analyzer.Sounds;
 using Blooper.Core;
 using Blooper.Tools;
 
@@ -19,9 +20,62 @@ return command switch
     "pack" => await RunPackAsync(args, log),
     "reorganize" => RunReorganize(args, log),
     "unpack" => await RunUnpackAsync(args, log),
+    "sounds" => await RunSoundsAsync(args, log),
     "help" or "-h" or "--help" => PrintHelp(),
     _ => Unknown(command),
 };
+
+// Shows (or with --write stores) SoundFont suggestions per section and stem for an analyzed song folder.
+static async Task<int> RunSoundsAsync(string[] args, IConsoleLogger log)
+{
+    if (args.Length < 2 || !File.Exists(Path.Combine(args[1], SongExporter.AnalysisFile)))
+    {
+        log.Error("Usage: blooper sounds <song folder> [--font <file.sf2>] [--write]");
+        return 2;
+    }
+    var dir = Path.GetFullPath(args[1]);
+    var font = ToolBootstrap.DefaultSoundFont;
+    var write = false;
+    for (var i = 2; i < args.Length; i++)
+    {
+        if (args[i] == "--font" && i + 1 < args.Length) font = Path.GetFullPath(args[++i]);
+        else if (args[i] == "--write") write = true;
+    }
+    if (!File.Exists(font)) { log.Error($"No SoundFont at {font}: run blooper bootstrap."); return 1; }
+    var analysis = Path.Combine(dir, SongExporter.AnalysisFile);
+    var manifest = await MatchSoundsAsync(await ManifestWriter.ReadAsync(analysis), dir, font, log);
+    foreach (var chapter in manifest.Chapters)
+    {
+        log.Info($"{chapter.DisplayName} {chapter.Start:m\\:ss}-{chapter.End:m\\:ss}");
+        foreach (var stem in chapter.Sounds.GroupBy(s => s.Stem))
+            log.Info($"  {stem.Key,-7} " + string.Join(", ", stem.Select(s => $"{s.Preset} {s.Score:F2}")));
+    }
+    if (write) await new ManifestWriter(log).WriteAsync(manifest, analysis);
+    return 0;
+}
+
+// Adds SoundFont suggestions to an exported song folder's analysis.json; a failure only costs the suggestions.
+static async Task AddSoundsAsync(string songDir, IConsoleLogger log)
+{
+    if (!File.Exists(ToolBootstrap.DefaultSoundFont)) return;
+    var analysis = Path.Combine(songDir, SongExporter.AnalysisFile);
+    try
+    {
+        var manifest = await MatchSoundsAsync(await ManifestWriter.ReadAsync(analysis), songDir, ToolBootstrap.DefaultSoundFont, log);
+        await new ManifestWriter(log).WriteAsync(manifest, analysis);
+    }
+    catch (Exception e) when (e is not OperationCanceledException)
+    {
+        log.Warn($"  no sound suggestions: {e.Message}");
+    }
+}
+
+static Task<AnalysisManifest> MatchSoundsAsync(AnalysisManifest manifest, string songDir, string font, IConsoleLogger log)
+{
+    var stems = Directory.EnumerateFiles(Path.Combine(songDir, SongExporter.StemsFolder), "*.wav")
+        .ToDictionary(p => Path.GetFileNameWithoutExtension(p), p => p, StringComparer.OrdinalIgnoreCase);
+    return new SoundMatcher(log).MatchAsync(manifest, stems, font);
+}
 
 static async Task<int> RunBootstrapAsync(IConsoleLogger log)
 {
@@ -543,6 +597,7 @@ static async Task<int> RunLibraryAsync(string[] args, IConsoleLogger log)
                     throw new InvalidOperationException(
                         $"source file damaged: decoded {decodedSeconds:F0} s of {claimed:F0} s ({decodeError})");
                 var stems = await new SongExporter(log).ExportAsync(manifest, outDir, artist, title);
+                await AddSoundsAsync(outDir, log);
                 await SongBundle.EnsureInFolderAsync(outDir, artist, title, rel, md5, force: true);
                 log.Info($"  packed {Path.GetFileName(SongBundle.PathIn(outDir, artist, title))}");
                 catalog.Upsert(new CatalogEntry
@@ -599,7 +654,7 @@ static async Task<int> RunRefreshAsync(string[] args, IConsoleLogger log)
 {
     if (args.Length < 2 || !Directory.Exists(args[1]))
     {
-        log.Error("Usage: blooper refresh <library output folder> [--library <dir>] [--karaoke] [--chords] [--melody] [--bundle] [--only <text>]");
+        log.Error("Usage: blooper refresh <library output folder> [--library <dir>] [--karaoke] [--chords] [--melody] [--sounds] [--bundle] [--only <text>]");
         return 2;
     }
     var output = Path.GetFullPath(args[1]);
@@ -609,6 +664,7 @@ static async Task<int> RunRefreshAsync(string[] args, IConsoleLogger log)
     var addMelody = false;  // --melody: detect the melody from the exported vocal stem where missing
     string? only = null;    // --only <text>: just the songs whose file name contains it
     var bundles = false;    // --bundle: also write <Artist> - <Title>.bloop where missing (always where it is out of date)
+    var addSounds = false;  // --sounds: suggest SoundFont presets per section and stem where missing
     for (var i = 2; i < args.Length; i++)
     {
         if (args[i] == "--library" && i + 1 < args.Length) library = Path.GetFullPath(args[++i]);
@@ -617,6 +673,7 @@ static async Task<int> RunRefreshAsync(string[] args, IConsoleLogger log)
         else if (args[i] == "--melody") addMelody = true;
         else if (args[i] == "--only" && i + 1 < args.Length) only = args[++i];
         else if (args[i] == "--bundle") bundles = true;
+        else if (args[i] == "--sounds") addSounds = true;
     }
     var exporter = new SongExporter(log);
     var bundleCount = 0;
@@ -625,6 +682,7 @@ static async Task<int> RunRefreshAsync(string[] args, IConsoleLogger log)
     var count = 0;
     var chordCount = 0;
     var melodyCount = 0;
+    var soundCount = 0;
     var catalogChanged = false;
     foreach (var entry in catalog.Entries.Where(e => e.Status == "ok"
                  && (only is null || e.FileName.Contains(only, StringComparison.OrdinalIgnoreCase))).ToList())
@@ -665,6 +723,19 @@ static async Task<int> RunRefreshAsync(string[] args, IConsoleLogger log)
                 log.Warn($"  melody not detected for {entry.FileName}: {e.Message}");
             }
         }
+        if (addSounds && manifest.SoundFont is null && File.Exists(ToolBootstrap.DefaultSoundFont))
+        {
+            try
+            {
+                manifest = await MatchSoundsAsync(manifest, dir, ToolBootstrap.DefaultSoundFont, log);
+                await new ManifestWriter(log).WriteAsync(manifest, analysis);
+                soundCount++;
+            }
+            catch (Exception e) when (e is not OperationCanceledException)
+            {
+                log.Warn($"  sounds not matched for {entry.FileName}: {e.Message}");
+            }
+        }
         SongExporter.WriteTabs(manifest, dir, artist, title);
         var karaoke = Path.Combine(dir, SongExporter.KaraokeFile);
         if (forceKaraoke || !File.Exists(karaoke))
@@ -689,7 +760,7 @@ static async Task<int> RunRefreshAsync(string[] args, IConsoleLogger log)
         catalog.SaveJson();
         if (!catalog.TrySaveWorkbook(out var error)) log.Warn($"could not write {Catalog.WorkbookFile}: {error}");
     }
-    log.Info($"Refreshed {count} songs (tabs.txt, tabs.pdf; {karaokeCount} karaoke.mp3 written; chords redone for {chordCount}; melody added to {melodyCount}; {bundleCount} bundles packed).");
+    log.Info($"Refreshed {count} songs (tabs.txt, tabs.pdf; {karaokeCount} karaoke.mp3 written; chords redone for {chordCount}; melody added to {melodyCount}; sounds matched for {soundCount}; {bundleCount} bundles packed).");
     return 0;
 }
 

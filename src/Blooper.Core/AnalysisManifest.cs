@@ -43,4 +43,7 @@ public sealed record AnalysisManifest(
     public Complexity? Complexity { get; init; }
 
     public Confidence? Confidence { get; init; }
+
+    /// <summary>The SoundFont the chapters' sound suggestions come from (its bank name), or null.</summary>
+    public string? SoundFont { get; init; }
 }

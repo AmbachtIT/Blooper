@@ -12,6 +12,7 @@
 
   <ItemGroup>
     <!-- MIT; audio output and Media Foundation decoding (FLAC on Windows 10+) -->
+    <PackageReference Include="MeltySynth" Version="2.4.1" />
     <PackageReference Include="NAudio" Version="2.2.1" />
   </ItemGroup>
 

@@ -17,6 +17,15 @@ public sealed record MeasureGrid(
     /// <summary>Share of bars (between downbeats) that have the usual beat count.</summary>
     public double BarConsistency { get; init; } = 1.0;
 
+    /// <summary>Beats put back where the tracker skipped them (gaps of 2-4 beat periods).</summary>
+    public int FilledBeats { get; init; }
+
+    /// <summary>Beats removed because the tracker counted one beat twice (closer than 0.4 beat periods).</summary>
+    public int MergedBeats { get; init; }
+
+    /// <summary>Bars split because they held two or more bars' worth of beats.</summary>
+    public int SplitBars { get; init; }
+
     /// <summary>True when 1- or 2-beat bars were folded into 4/4 by assumption.</summary>
     public bool AssumedFourFour { get; init; }
 

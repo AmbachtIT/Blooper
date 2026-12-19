@@ -79,14 +79,14 @@ so 6/8 shows as 2/4 or 3/4.
 
 ## Changing the outputs of songs already done
 
-`blooper refresh <out> [--library <dir>] [--karaoke] [--chords] [--melody] [--bundle] [--only <text>]` (alias `retab`) rewrites tabs.txt, tabs.pdf
+`blooper refresh <out> [--library <dir>] [--karaoke] [--chords] [--melody] [--sounds] [--bundle] [--only <text>]` (alias `retab`) rewrites tabs.txt, tabs.pdf
 and the Key column for every analyzed song from its analysis.json (no re-analysis), and writes
 karaoke.mp3 where it is missing (`--karaoke`: for all songs), from the exported stems with their
 export gain undone. `--library` also re-reads artist and title from the song files. `--chords`
 redoes chord recognition from the exported stems for songs whose `ChordsVersion` is older than
 the analyzer (only the chords change; key, chapters, confidence and complexity stay), including
 the 7th/sus extensions from the BTC model where it is very sure, about 10 s a song (GPU). `--melody` detects the melody from the exported vocal stem for songs that have none (about 15 s a
-song, GPU). `--only <text>` limits it to songs whose file name contains the text. About 4 s a song
+song, GPU). `--sounds` suggests SoundFont presets per section and stem (GeneralUser GS; the player shows them on its stem rows) for songs that have none; the library run does this for every new song. `blooper sounds <song folder>` prints the suggestions without storing them (`--write` stores them). `--only <text>` limits it to songs whose file name contains the text. About 4 s a song
 without `--chords`. Run it while the batch is stopped: both write catalog.json.
 To change the CLI during a run: create STOP, wait for the batch to exit, publish, run refresh if
 the derived outputs changed, delete STOP, start the batch again.

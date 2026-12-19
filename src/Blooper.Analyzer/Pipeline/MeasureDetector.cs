@@ -72,6 +72,8 @@ public sealed class MeasureDetector
             BeatConfidence = Optional(doc.RootElement, "beat_confidence"),
             DownbeatConfidence = Optional(doc.RootElement, "downbeat_confidence"),
         };
+        if (grid.FilledBeats > 0 || grid.SplitBars > 0 || grid.MergedBeats > 0)
+            _log.Info($"  put back {grid.FilledBeats} missed beats, removed {grid.MergedBeats} doubled beats, split {grid.SplitBars} double-length bars");
         _log.Info($"  {beats.Length} beats, {downbeats.Length} downbeats, {grid.Measures.Count} measures " +
                   $"of {grid.BeatsPerMeasure} beats, median {grid.Bpm:F2} BPM " +
                   $"(range {grid.Measures.Min(m => m.Bpm):F1}-{grid.Measures.Max(m => m.Bpm):F1})");
@@ -94,6 +96,8 @@ public sealed class MeasureDetector
     {
         if (beats.Length < 2)
             throw new InvalidOperationException("Too few beats detected to build measures.");
+        beats = MergeDoubledBeats(beats, out var mergedBeats);
+        beats = FillMissedBeats(beats, out var filledBeats);
 
         // beat_this downbeats coincide with beats, but snap them to be sure.
         var downIdx = downbeats
@@ -116,6 +120,29 @@ public sealed class MeasureDetector
             beatsPerMeasure = ModeBeatsPerMeasure(downIdx, beats.Length);
             assumedFourFour = true;
         }
+
+        // A bar holding exactly two or more bars' worth of beats is that many bars: the tracker
+        // ran at half tempo there (its beats refilled above), so its downbeats came every other bar.
+        var splitBars = 0;
+        if (beatsPerMeasure >= 2)
+        {
+            var split = new List<int>();
+            for (var i = 0; i < downIdx.Count; i++)
+            {
+                split.Add(downIdx[i]);
+                if (i + 1 == downIdx.Count) break;
+                var count = downIdx[i + 1] - downIdx[i];
+                if (count < 2 * beatsPerMeasure || count % beatsPerMeasure != 0) continue;
+                for (var k = 1; k < count / beatsPerMeasure; k++) split.Add(downIdx[i] + k * beatsPerMeasure);
+                splitBars++;
+            }
+            downIdx = split;
+        }
+
+        // A first "bar" of at most half a bar is a pickup with a downbeat on it (The Final
+        // Countdown: two beats before the first real bar): like beats before the first downbeat,
+        // it belongs to no bar.
+        if (downIdx.Count >= 3 && downIdx[1] - downIdx[0] <= beatsPerMeasure / 2) downIdx.RemoveAt(0);
 
         var medianPeriod = Median(Enumerable.Range(1, beats.Length - 1).Select(i => beats[i] - beats[i - 1]));
 
@@ -160,7 +187,70 @@ public sealed class MeasureDetector
         {
             BarConsistency = bars.Count == 0 ? 1.0 : bars.Count(b => b == beatsPerMeasure) / (double)bars.Count,
             AssumedFourFour = assumedFourFour,
+            FilledBeats = filledBeats,
+            MergedBeats = mergedBeats,
+            SplitBars = splitBars,
         };
+    }
+
+    /// <summary>Two beats closer than this share of the beat period are one beat counted twice.</summary>
+    internal const double DoubledBeatShare = 0.4;
+
+    /// <summary>
+    /// Removes beats the tracker counted twice: of two beats closer than <see cref="DoubledBeatShare"/>
+    /// of the song's beat period, the one that fits the beat grid worse (between the beats around
+    /// them) goes. beat_this does this on sharp attacks: The Final Countdown has 31 pairs 80 ms
+    /// apart, often each with a downbeat, which made 0.08 s bars and 5- to 7-beat bars. A downbeat
+    /// on the removed beat snaps to the kept one.
+    /// </summary>
+    internal static double[] MergeDoubledBeats(double[] beats, out int merged)
+    {
+        merged = 0;
+        if (beats.Length < 3) return beats;
+        var period = Median(Enumerable.Range(1, beats.Length - 1).Select(i => beats[i] - beats[i - 1]));
+        if (period <= 0) return beats;
+        var list = beats.ToList();
+        for (var i = 1; i < list.Count;)
+        {
+            if (list[i] - list[i - 1] >= DoubledBeatShare * period) { i++; continue; }
+            var before = i >= 2 ? list[i - 2] : list[i - 1] - period;
+            var after = i + 1 < list.Count ? list[i + 1] : list[i] + period;
+            double Misfit(double t) => Math.Abs(t - before - period) + Math.Abs(after - t - period);
+            list.RemoveAt(Misfit(list[i - 1]) <= Misfit(list[i]) ? i : i - 1);
+            merged++;
+        }
+        return list.ToArray();
+    }
+
+    /// <summary>A gap this close to a whole number of beat periods (relative) counts as missed beats.</summary>
+    internal const double MissedBeatTolerance = 0.12;
+
+    /// <summary>
+    /// Puts back beats the tracker skipped: where the gap between two beats is two to four times
+    /// the song's beat period (median), within <see cref="MissedBeatTolerance"/>, the missing beats
+    /// go in evenly. That covers a single missed beat and a stretch tracked at half tempo (beat_this
+    /// does that in sparse passages: Nothing Compares 2 U, 88-148 s, with high confidence).
+    /// </summary>
+    internal static double[] FillMissedBeats(double[] beats, out int filled)
+    {
+        filled = 0;
+        if (beats.Length < 3) return beats;
+        var period = Median(Enumerable.Range(1, beats.Length - 1).Select(i => beats[i] - beats[i - 1]));
+        if (period <= 0) return beats;
+        var result = new List<double>(beats.Length) { beats[0] };
+        for (var i = 1; i < beats.Length; i++)
+        {
+            var gap = beats[i] - beats[i - 1];
+            var n = (int)Math.Round(gap / period);
+            if (n is >= 2 and <= 4 && Math.Abs(gap / period - n) <= MissedBeatTolerance * n)
+                for (var k = 1; k < n; k++)
+                {
+                    result.Add(beats[i - 1] + gap * k / n);
+                    filled++;
+                }
+            result.Add(beats[i]);
+        }
+        return result.ToArray();
     }
 
     private static int ModeBeatsPerMeasure(IReadOnlyList<int> downIdx, int beatCount)

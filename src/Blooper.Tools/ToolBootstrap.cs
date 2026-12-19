@@ -22,16 +22,18 @@ public sealed class ToolBootstrap
         "openai-whisper",
         // Melody: a neural pitch tracker (checked against librosa's pYIN).
         "torchcrepe",
+        // Sound matching: CLAP audio embeddings (stems vs SoundFont presets).
+        "transformers",
         BeatThisPackage,
     ];
 
     private static readonly string[] RequiredDistributions =
-        ["beat-this", "librosa", "soundfile", "audioread", "openai-whisper", "audio-separator", "torchcrepe"];
+        ["beat-this", "librosa", "soundfile", "audioread", "openai-whisper", "audio-separator", "torchcrepe", "transformers"];
 
     private const string ProbeScript = """
         import json, importlib.metadata as md
         out = {}
-        for dist in ["torch", "beat-this", "audio-separator", "librosa", "soundfile", "audioread", "openai-whisper", "torchcrepe"]:
+        for dist in ["torch", "beat-this", "audio-separator", "librosa", "soundfile", "audioread", "openai-whisper", "torchcrepe", "transformers"]:
             try: out[dist] = md.version(dist)
             except md.PackageNotFoundError: out[dist] = None
         try:
@@ -63,7 +65,43 @@ public sealed class ToolBootstrap
 
         var packages = await EnsurePackagesAsync(ct);
         var btc = await EnsureBtcAsync(ct);
-        return [ffmpeg, python, venv, .. packages, btc];
+        var soundFont = await EnsureSoundFontAsync(ct);
+        return [ffmpeg, python, venv, .. packages, btc, soundFont];
+    }
+
+    /// <summary>
+    /// GeneralUser GS (S. Christian Collins; free to use, modify and include in software, see its
+    /// documentation/LICENSE.txt): the General MIDI SoundFont the player plays and sounds are matched to.
+    /// </summary>
+    public const string SoundFontRepository = "https://github.com/mrbumpy409/GeneralUser-GS";
+    public const string SoundFontCommit = "684543d5e5efaef08d02be50dcda8d552478fa60";  // v2.0.3
+
+    public static string SoundFontDir => Path.Combine(PythonEnvironment.Root, "vendor", "soundfonts", "GeneralUser-GS");
+
+    /// <summary>The default SoundFont: next to the program (when shipped with it), else the one bootstrap fetched.</summary>
+    public static string DefaultSoundFont
+    {
+        get
+        {
+            var shipped = Path.Combine(AppContext.BaseDirectory, "soundfonts", "GeneralUser-GS.sf2");
+            return File.Exists(shipped) ? shipped : Path.Combine(SoundFontDir, "GeneralUser-GS.sf2");
+        }
+    }
+
+    public async Task<ToolReport> EnsureSoundFontAsync(CancellationToken ct = default)
+    {
+        var file = Path.Combine(SoundFontDir, "GeneralUser-GS.sf2");
+        if (File.Exists(file)) return new ToolReport("soundfont", ToolState.AlreadyInstalled, "GeneralUser GS 2.0.3", file);
+        _log.Info($"Fetching the GeneralUser GS SoundFont into {SoundFontDir}…");
+        Directory.CreateDirectory(Path.GetDirectoryName(SoundFontDir)!);
+        if (Directory.Exists(SoundFontDir)) Directory.Delete(SoundFontDir, recursive: true);
+        var clone = await TryRunAsync("git", ["clone", "--quiet", SoundFontRepository, SoundFontDir], streamOutput: true, ct, _log);
+        var checkout = clone is { Succeeded: true }
+            ? await TryRunAsync("git", ["-C", SoundFontDir, "checkout", "--quiet", SoundFontCommit], streamOutput: true, ct, _log)
+            : null;
+        return checkout is { Succeeded: true } && File.Exists(file)
+            ? new ToolReport("soundfont", ToolState.Installed, "GeneralUser GS 2.0.3", file)
+            : new ToolReport("soundfont", ToolState.Missing, null, "git clone failed: the player has no sounds and no sound suggestions are made.");
     }
 
     /// <summary>BTC chord model (MIT, github.com/jayg996/BTC-ISMIR19), pinned to a known commit.</summary>

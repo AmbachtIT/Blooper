@@ -59,6 +59,8 @@ public partial class MainWindow : Window
     private readonly Stopwatch _clock = Stopwatch.StartNew();
     private readonly HashSet<int> _held = [];
     private MidiConnection? _midi;
+    private KeyboardSynth? _synth;
+    private string? _synthError;
     private double? _changeAt;
     private double _lastNoteMs;
     private PlayedChord? _open;
@@ -209,7 +211,8 @@ public partial class MainWindow : Window
     {
         if (!ConfirmDiscard()) { e.Cancel = true; return; }
         _engine?.Dispose();
-        _midi?.Dispose();  // also sets the keyboard back to its own key
+        _midi?.Dispose();
+        _synth?.Dispose();
     }
 
     // ------------------------------------------------------------------ transposing
@@ -233,9 +236,9 @@ public partial class MainWindow : Window
     }
 
     /// <summary>
-    /// Shows the chords in C major / A minor (as tabs-in-c.pdf) or as they are, and tells the
-    /// keyboard to sound what is played that many semitones the other way, so playing C (Am)
-    /// sounds the song's key. The song's audio itself is not changed.
+    /// Shows the chords in C major / A minor (as tabs-in-c.pdf) or as they are, and shifts what the
+    /// keyboard sounds (through the player's SoundFont) that many semitones the other way, so
+    /// playing C (Am) sounds the song's key. The song's audio itself is not changed.
     /// </summary>
     private void ApplyTranspose()
     {
@@ -255,12 +258,11 @@ public partial class MainWindow : Window
         }
         KeyText.Text = ChordSheet.KeyName(_context.View) is { Length: > 0 } key ? key : "?";
         TransposeToggle.ToolTip = _shift == 0
-            ? "Play in C: chords shown in C major (A minor for a minor key), and the keyboard is told to sound them in the song's key"
-            : $"Chords shown {Math.Abs(_shift)} semitone{(Math.Abs(_shift) == 1 ? "" : "s")} {(_shift > 0 ? "up" : "down")}; the keyboard is told to sound {Math.Abs(_shift)} {(_shift > 0 ? "down" : "up")}"
-              + (_midi is { CanTranspose: false } ? " (this keyboard has no MIDI output to tell)" : "");
+            ? "Play in C: chords shown in C major (A minor for a minor key), and the keyboard sounds them in the song's key"
+            : $"Chords shown {Math.Abs(_shift)} semitone{(Math.Abs(_shift) == 1 ? "" : "s")} {(_shift > 0 ? "up" : "down")}; the keyboard sounds {Math.Abs(_shift)} {(_shift > 0 ? "down" : "up")}";
         _context.Played.Clear();  // judged in the other frame
         _open = null;
-        _midi?.Transpose(-_shift);
+        if (_synth is not null) _synth.Transpose = -_shift;
         UpdateMidiStatus(null);
         InvalidateLanes();
     }
@@ -300,17 +302,210 @@ public partial class MainWindow : Window
                     MessageBoxButton.OK, MessageBoxImage.Warning);
             return;
         }
+        EnsureSynth();
         _midi.Note += (note, velocity) =>
         {
-            var at = _engine?.Position ?? 0;  // song time when the key moved, read here on the MIDI thread
+            _synth?.Note(note, velocity);  // straight from the MIDI thread: no wait for the UI
+            var at = _engine?.Position ?? 0;  // song time when the key moved
             Dispatcher.BeginInvoke(() => OnMidiNote(note, velocity, at));
         };
-        _midi.Transpose(-_shift);
+        _midi.Control += (command, data1, data2) => _synth?.Control(command, data1, data2);
         MidiText.Text = name;
-        MidiButton.ToolTip = $"Playing along on {name}" + (_midi.CanTranspose ? "" : " (no MIDI output: the keyboard cannot be transposed)");
+        MidiButton.ToolTip = $"Playing along on {name}";
         _settings.MidiDevice = name;
         _settings.Save();
         if (_song is not null) BuildGrid(keepOffset: true);
+    }
+
+    // ------------------------------------------------------------------ keyboard sound (SoundFont)
+
+    /// <summary>Opens the SoundFont and the keyboard's audio output, once; a missing font leaves the keyboard silent.</summary>
+    private void EnsureSynth()
+    {
+        if (_synth is not null || _settings.SoundOff) return;
+        var font = _settings.SoundFont is { } chosen && File.Exists(chosen) ? chosen : Blooper.Tools.ToolBootstrap.DefaultSoundFont;
+        if (!File.Exists(font))
+        {
+            _synthError = "No SoundFont found: run blooper bootstrap, or choose an .sf2 file";
+            return;
+        }
+        try
+        {
+            _synth = new KeyboardSynth(font);
+            _synth.Volume = (float)_settings.SoundVolume;
+            _synth.Transpose = -_shift;
+            var preset = _synth.Presets.FirstOrDefault(p => p.Bank == _settings.SoundBank && p.Program == _settings.SoundProgram)
+                         ?? _synth.Presets.First();
+            _synth.Select(preset);
+            _synth.Start();
+            _synthError = null;
+        }
+        catch (Exception e)
+        {
+            _synth?.Dispose();
+            _synth = null;
+            _synthError = $"Could not open the SoundFont or audio output: {e.Message}";
+        }
+    }
+
+    private Button? _soundButton;
+    private string? _followStem;
+    private int _followSection = -1;
+    private readonly List<ToggleButton> _followButtons = [];
+
+    /// <summary>A section's sound suggestions for a stem; picking one makes it the keyboard's sound and plays the section's first chord with it.</summary>
+    private void ShowSuggestions(LaneView lane, int section, Point at)
+    {
+        var sounds = lane.SoundsIn(section);
+        if (sounds.Count == 0 || _song is null) return;
+        EnsureSynth();
+        var menu = new ContextMenu { PlacementTarget = lane, Placement = PlacementMode.Relative, HorizontalOffset = at.X, VerticalOffset = at.Y };
+        menu.Items.Add(new MenuItem
+        {
+            Header = $"Sounds like the {lane.Stem!.Name} in {_song.Manifest.Chapters[section].DisplayName} ({_song.Manifest.SoundFont})",
+            IsEnabled = false,
+        });
+        foreach (var sound in sounds)
+        {
+            var preset = _synth?.Presets.FirstOrDefault(p => p.Bank == sound.Bank && p.Program == sound.Program);
+            var item = new MenuItem
+            {
+                Header = $"{sound.Preset}   ·   {preset?.Family ?? ""}",
+                IsCheckable = true, IsChecked = preset is not null && preset == _synth?.Preset, IsEnabled = preset is not null,
+                ToolTip = $"Match {sound.Score:F2} (closest sounds score 0.6-0.8). Click: play it on the keyboard, and hear the section's first chord with it.",
+            };
+            item.Click += async (_, _) =>
+            {
+                if (preset is null || _synth is null) return;
+                SelectSound(preset);
+                await _synth.AuditionAsync(ChordKeys(FirstChord(section), lane.Stem.Name.Equals("bass", StringComparison.OrdinalIgnoreCase)));
+            };
+            menu.Items.Add(item);
+        }
+        if (_synth is null)
+            menu.Items.Add(new MenuItem { Header = _synthError ?? "The keyboard sound is off", IsEnabled = false });
+        menu.IsOpen = true;
+    }
+
+    /// <summary>The song's first chord in a section (as it sounds, not as shown in C), or null.</summary>
+    private string? FirstChord(int section)
+        => _song!.Manifest.Chapters[section].Chords.FirstOrDefault(c => c.Label != "N")?.Label;
+
+    /// <summary>A chord's triad around middle C (a bass: its root, two octaves down); C major when there is none.</summary>
+    internal static int[] ChordKeys(string? label, bool bass)
+    {
+        string[] names = ["C", "C#", "D", "D#", "E", "F", "F#", "G", "G#", "A", "A#", "B"];
+        var root = 0;
+        var minor = false;
+        if (label is { Length: > 0 } && label[0] is >= 'A' and <= 'G')
+        {
+            var n = label.Length > 1 && label[1] is '#' or 'b' ? 2 : 1;
+            root = Array.IndexOf(names, label[..1]);
+            if (n == 2) root = (root + (label[1] == '#' ? 1 : 11)) % 12;
+            var suffix = label[n..].Split('/')[0];
+            minor = suffix.StartsWith('m') && !suffix.StartsWith("maj");
+        }
+        if (bass) return [36 + root];
+        var key = 60 + root;
+        if (key > 66) key -= 12;
+        return [key, key + (minor ? 3 : 4), key + 7];
+    }
+
+    /// <summary>Follow mode: the keyboard takes the followed stem's best match whenever playback enters another section.</summary>
+    private void FollowSections(double position)
+    {
+        if (_followStem is null || _synth is null || _context is null || _engine is not { IsPlaying: true }) return;
+        var section = _context.Timeline.SectionAt(position);
+        if (section < 0 || section == _followSection) return;
+        _followSection = section;
+        var best = _song!.Manifest.Chapters[section].Sounds.FirstOrDefault(x => x.Stem.Equals(_followStem, StringComparison.OrdinalIgnoreCase));
+        if (best is not null && _synth.Presets.FirstOrDefault(p => p.Bank == best.Bank && p.Program == best.Program) is { } preset && preset != _synth.Preset)
+            SelectSound(preset);
+    }
+
+    private FrameworkElement SoundButton()
+    {
+        _soundButton = new Button { Padding = new Thickness(6, 2, 6, 2), Margin = new Thickness(0), VerticalAlignment = VerticalAlignment.Top, MaxWidth = 118 };
+        _soundButton.Click += (_, _) => ShowSoundMenu(_soundButton);
+        UpdateSoundButton();
+        return _soundButton;
+    }
+
+    private void UpdateSoundButton()
+    {
+        if (_soundButton is null) return;
+        var text = _synth?.Preset?.Name ?? (_settings.SoundOff ? "No sound" : "No SoundFont");
+        _soundButton.Content = new TextBlock { Text = text, FontSize = 11, TextTrimming = TextTrimming.CharacterEllipsis };
+        _soundButton.ToolTip = _synthError ?? (_synth is null ? "The keyboard makes no sound here (chords are still judged)"
+            : $"Keyboard sound: {_synth.Preset?.Name} ({_synth.FontName}). Click to change.");
+    }
+
+    private void ShowSoundMenu(FrameworkElement target)
+    {
+        var menu = new ContextMenu { PlacementTarget = target, Placement = PlacementMode.Bottom };
+        var off = new MenuItem { Header = "No sound (only judge chords)", IsCheckable = true, IsChecked = _settings.SoundOff };
+        off.Click += (_, _) =>
+        {
+            _settings.SoundOff = !_settings.SoundOff;
+            _settings.Save();
+            if (_settings.SoundOff) { _synth?.Dispose(); _synth = null; } else EnsureSynth();
+            UpdateSoundButton();
+        };
+        menu.Items.Add(off);
+        if (_synth is not null)
+        {
+            menu.Items.Add(new Separator());
+            foreach (var family in _synth.Presets.GroupBy(p => p.Family))
+            {
+                var sub = new MenuItem { Header = family.Key };
+                foreach (var preset in family)
+                {
+                    var item = new MenuItem { Header = preset.Name, IsCheckable = true, IsChecked = preset == _synth.Preset };
+                    item.Click += (_, _) => SelectSound(preset);
+                    sub.Items.Add(item);
+                }
+                menu.Items.Add(sub);
+            }
+            menu.Items.Add(new Separator());
+            var volume = new Slider { Minimum = 0, Maximum = 1, Value = _synth.Volume, Width = 140, Focusable = false };
+            volume.ValueChanged += (_, e) =>
+            {
+                if (_synth is not null) _synth.Volume = (float)e.NewValue;
+                _settings.SoundVolume = e.NewValue;
+            };
+            menu.Closed += (_, _) => _settings.Save();
+            menu.Items.Add(new MenuItem { Header = new StackPanel { Orientation = Orientation.Horizontal, Children = { new TextBlock { Text = "Volume", Width = 56, VerticalAlignment = VerticalAlignment.Center }, volume } }, StaysOpenOnClick = true });
+        }
+        menu.Items.Add(new Separator());
+        var choose = new MenuItem { Header = "Choose SoundFont…" };
+        choose.Click += (_, _) => ChooseSoundFont();
+        menu.Items.Add(choose);
+        menu.IsOpen = true;
+    }
+
+    /// <summary>Makes a preset the keyboard's sound (from the menu, or a section's suggestion).</summary>
+    public void SelectSound(SoundPreset preset)
+    {
+        if (_synth is null) return;
+        _synth.Select(preset);
+        _settings.SoundBank = preset.Bank;
+        _settings.SoundProgram = preset.Program;
+        _settings.Save();
+        UpdateSoundButton();
+    }
+
+    private void ChooseSoundFont()
+    {
+        var dialog = new OpenFileDialog { Filter = "SoundFont (*.sf2)|*.sf2", Title = "Choose a SoundFont" };
+        if (dialog.ShowDialog(this) != true) return;
+        _settings.SoundFont = dialog.FileName;
+        _settings.SoundOff = false;
+        _settings.Save();
+        _synth?.Dispose();
+        _synth = null;
+        EnsureSynth();
+        UpdateSoundButton();
+        if (_song is not null) InvalidateLanes();
     }
 
     private void DisconnectMidi()
@@ -327,6 +522,7 @@ public partial class MainWindow : Window
     {
         _midi?.Dispose();
         _midi = null;
+        _synth?.AllNotesOff();
         _held.Clear();
         _changeAt = null;
         if (_open is not null && _engine is not null) _open.End = _engine.Position;
@@ -416,6 +612,7 @@ public partial class MainWindow : Window
         LanesGrid.Children.Clear();
         LanesGrid.RowDefinitions.Clear();
         _lanes.Clear();
+        _followButtons.Clear();
 
         var stems = song.Stems.Where(s => !s.IsDrumPart).ToList();
         var ordered = StemOrder.Select(n => stems.FirstOrDefault(s => s.Name.Equals(n, StringComparison.OrdinalIgnoreCase))).OfType<StemAudio>()
@@ -430,7 +627,7 @@ public partial class MainWindow : Window
         if (_midi is not null || _demoMidi)
         {
             _midiStatus = new TextBlock { FontSize = 11, Foreground = (Brush)FindResource("Dim"), TextTrimming = TextTrimming.CharacterEllipsis };
-            _midiLane = AddRow("MIDI", LaneKind.Midi, null, 50, null, _midiStatus);
+            _midiLane = AddRow("MIDI", LaneKind.Midi, null, 58, SoundButton(), _midiStatus);
             UpdateMidiStatus(null);
         }
         foreach (var stem in ordered)
@@ -466,12 +663,32 @@ public partial class MainWindow : Window
             WaveBrush = new SolidColorBrush(stem is not null && StemColors.TryGetValue(stem.Name.ToLowerInvariant(), out var c) ? c : Color.FromRgb(0x9A, 0xA0, 0xAD)),
         };
         lane.Seek += OnLaneSeek;
+        if (stem is not null) lane.SoundsClicked += (section, at) => ShowSuggestions(lane, section, at);
         Grid.SetRow(lane, row);
         Grid.SetColumn(lane, 1);
         LanesGrid.Children.Add(lane);
         _lanes.Add(lane);
 
         var header = new DockPanel { LastChildFill = true, Margin = new Thickness(10, 6, 8, 6) };
+        if (stem is not null && _song!.Manifest.Chapters.Any(c => c.Sounds.Any(x => x.Stem.Equals(stem.Name, StringComparison.OrdinalIgnoreCase))))
+        {
+            var follow = new ToggleButton
+            {
+                Content = new TextBlock { Text = "\u266A", FontSize = 13 }, Padding = new Thickness(6, 1, 6, 1), Margin = new Thickness(0, 0, 4, 0),
+                VerticalAlignment = VerticalAlignment.Top, IsChecked = _followStem == stem.Name,
+                ToolTip = $"Follow: at each section, switch the keyboard to the sound that best matches the {name.ToLowerInvariant()} there",
+            };
+            follow.Checked += (_, _) =>
+            {
+                foreach (var other in _followButtons.Where(b => b != follow)) other.IsChecked = false;
+                _followStem = stem.Name;
+                _followSection = -1;  // switch at once
+            };
+            follow.Unchecked += (_, _) => { if (_followStem == stem.Name) _followStem = null; };
+            _followButtons.Add(follow);
+            DockPanel.SetDock(follow, Dock.Right);
+            header.Children.Add(follow);
+        }
         if (stem is not null)
         {
             var mute = new ToggleButton { ToolTip = $"Mute {name.ToLowerInvariant()}", Padding = new Thickness(6, 3, 6, 3), VerticalAlignment = VerticalAlignment.Top };
@@ -785,6 +1002,7 @@ public partial class MainWindow : Window
         _engine.Tick(() => { SetOffset(0); UpdatePlayGlyph(); });
         var position = _engine.Position;
         _context.Position = position;
+        FollowSections(position);
         var t = _context.Timeline;
         var x = t.TimeToX(position);
         var view = ViewportWidth;

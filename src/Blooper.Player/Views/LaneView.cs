@@ -74,10 +74,37 @@ public sealed class LaneView : FrameworkElement
     /// <summary>Raised with the song time clicked.</summary>
     public event Action<double>? Seek;
 
+    /// <summary>A section's sound suggestion label was clicked: the section (index into the chapters) and where.</summary>
+    public event Action<int, Point>? SoundsClicked;
+
+    private readonly List<(Rect Box, int Section)> _chips = [];
+    private static readonly Brush ChipFill = Frozen(Color.FromArgb(0xD0, 0x1C, 0x1E, 0x22));
+    private static readonly Pen ChipPen = FrozenPen(Color.FromArgb(0x90, 0x8A, 0x8F, 0x9C), 1);
+    private static readonly Typeface UiSmall = new("Segoe UI");
+
+    /// <summary>The stem's sound suggestions in a section, best first.</summary>
+    public IReadOnlyList<SoundSuggestion> SoundsIn(int section)
+        => Stem is null ? [] : Context.Song.Manifest.Chapters[section].Sounds
+            .Where(x => x.Stem.Equals(Stem.Name, StringComparison.OrdinalIgnoreCase)).ToList();
+
+    protected override void OnMouseMove(MouseEventArgs e)
+    {
+        var at = e.GetPosition(this);
+        Cursor = _chips.Any(c => c.Box.Contains(at)) ? Cursors.Hand : null;
+    }
+
     public LaneView() => ClipToBounds = true;
 
     protected override void OnMouseLeftButtonDown(MouseButtonEventArgs e)
     {
+        var at = e.GetPosition(this);
+        foreach (var (box, section) in _chips)
+            if (box.Contains(at))
+            {
+                SoundsClicked?.Invoke(section, new Point(box.Left, box.Bottom));
+                e.Handled = true;
+                return;
+            }
         Seek?.Invoke(Context.Timeline.XToTime(Context.Offset + e.GetPosition(this).X));
         e.Handled = true;
     }
@@ -93,7 +120,7 @@ public sealed class LaneView : FrameworkElement
 
         switch (Kind)
         {
-            case LaneKind.Stem when Stem is not null: DrawWave(dc, width, height); break;
+            case LaneKind.Stem when Stem is not null: DrawWave(dc, width, height); DrawSoundChips(dc, width); break;
             case LaneKind.Chords: DrawChords(dc, width, height); break;
             case LaneKind.Lyrics: DrawLyrics(dc, width, height); break;
             case LaneKind.Midi: DrawPlayed(dc, width, height); break;
@@ -146,6 +173,29 @@ public sealed class LaneView : FrameworkElement
         dc.PushOpacity(Muted ? 0.25 : 0.9);
         dc.DrawGeometry(WaveBrush, null, geometry);
         dc.Pop();
+    }
+
+    /// <summary>Each section's best-matching SoundFont preset, at the section's start (kept in view like the headers).</summary>
+    private void DrawSoundChips(DrawingContext dc, double width)
+    {
+        _chips.Clear();
+        var t = Context.Timeline;
+        var dpi = VisualTreeHelper.GetDpi(this).PixelsPerDip;
+        for (var s = 0; s < t.Sections.Count; s++)
+        {
+            var sounds = SoundsIn(s);
+            if (sounds.Count == 0) continue;
+            var (x, w) = t.SectionBox(s);
+            x -= Context.Offset;
+            if (x > width || x + w < 0) continue;
+            var text = new FormattedText("\u266A " + sounds[0].Preset, CultureInfo.CurrentCulture, FlowDirection.LeftToRight,
+                UiSmall, 11, TextBrush, dpi) { MaxTextWidth = Math.Max(20, w - 16), MaxLineCount = 1, Trimming = TextTrimming.CharacterEllipsis };
+            var left = Math.Min(Math.Max(x, 0), x + w - text.Width - 14) + 4;
+            var box = new Rect(left, 4, text.Width + 10, text.Height + 2);
+            dc.DrawRoundedRectangle(ChipFill, ChipPen, box, 3, 3);
+            dc.DrawText(text, new Point(box.X + 5, box.Y + 1));
+            _chips.Add((box, s));
+        }
     }
 
     private void DrawChords(DrawingContext dc, double width, double height)
