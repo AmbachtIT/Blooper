@@ -62,10 +62,20 @@
                         <TextBlock Text="Time" Foreground="{StaticResource Dim}" FontSize="11" />
                         <TextBlock x:Name="TimeSigText" Text="-" FontSize="18" FontWeight="SemiBold" />
                     </StackPanel>
-                    <StackPanel>
-                        <TextBlock Text="Key" Foreground="{StaticResource Dim}" FontSize="11" />
+                    <StackPanel MinWidth="90">
+                        <TextBlock x:Name="KeyCaption" Text="Key" Foreground="{StaticResource Dim}" FontSize="11" />
                         <TextBlock x:Name="KeyText" Text="-" FontSize="18" FontWeight="SemiBold" />
                     </StackPanel>
+                    <ToggleButton x:Name="TransposeToggle" Margin="10,0,0,0" Checked="OnTransposeChanged" Unchecked="OnTransposeChanged"
+                                  ToolTip="Play in C: chords shown in C major (A minor for a minor key), and the keyboard is told to sound them in the song's key">
+                        <StackPanel Orientation="Horizontal"><TextBlock Style="{StaticResource Glyph}" Text="&#xE8AB;" Margin="0,0,6,0" /><TextBlock Text="In C" /></StackPanel>
+                    </ToggleButton>
+                    <Button x:Name="MidiButton" Click="OnMidiButton" Margin="6,0,0,0" ToolTip="Choose a MIDI keyboard to play along with">
+                        <StackPanel Orientation="Horizontal">
+                            <TextBlock Style="{StaticResource Glyph}" Text="&#xEC4F;" Margin="0,0,6,0" />
+                            <TextBlock x:Name="MidiText" Text="MIDI" MaxWidth="170" TextTrimming="CharacterEllipsis" />
+                        </StackPanel>
+                    </Button>
                 </StackPanel>
             </Grid>
         </Border>

@@ -408,3 +408,35 @@ public class SongLayoutTests
         Assert.Equal(Path.Combine("Unknown artist", "track01"), SongLayout.SongFolder("", "", "dir/track01.mp3", artists, taken.Contains));
     }
 }
+
+public class PlayedChordsTests
+{
+    [Theory]
+    [InlineData(new[] { 60, 64, 67 }, "C")]
+    [InlineData(new[] { 57, 60, 64 }, "Am")]
+    [InlineData(new[] { 64, 67, 72 }, "C/E")]            // first inversion
+    [InlineData(new[] { 54, 62, 66, 69 }, "D/F#")]       // Zombie's D/F#
+    [InlineData(new[] { 55, 59, 62, 65 }, "G7")]
+    [InlineData(new[] { 55, 59, 65 }, "G7")]             // no fifth
+    [InlineData(new[] { 60, 62, 67 }, "Csus2")]          // bass decides: not Gsus4/C
+    [InlineData(new[] { 60, 64, 67, 74 }, "C")]          // added 9th
+    [InlineData(new[] { 48, 55 }, "C5")]
+    [InlineData(new[] { 60, 72 }, null)]                 // octave: one pitch class
+    [InlineData(new[] { 60, 61, 62 }, null)]             // cluster
+    public void RecognizesHeldNotes(int[] notes, string? expected)
+        => Assert.Equal(expected, PlayedChords.Recognize(notes));
+
+    [Theory]
+    [InlineData("D", "D/F#", ChordVerdict.Correct)]
+    [InlineData("D7", "D", ChordVerdict.Correct)]
+    [InlineData("Dm", "D", ChordVerdict.Wrong)]
+    [InlineData("Em", "Em", ChordVerdict.Correct)]
+    [InlineData("Esus4", "Em", ChordVerdict.Correct)]
+    [InlineData("E5", "E", ChordVerdict.Correct)]
+    [InlineData("A#", "Bb", ChordVerdict.Correct)]
+    [InlineData("G", "Em", ChordVerdict.Wrong)]
+    [InlineData("C", "N", ChordVerdict.NoChordExpected)]
+    [InlineData("C", null, ChordVerdict.NoChordExpected)]
+    public void JudgesAgainstTheSong(string played, string? expected, ChordVerdict verdict)
+        => Assert.Equal(verdict, PlayedChords.Judge(played, expected));
+}

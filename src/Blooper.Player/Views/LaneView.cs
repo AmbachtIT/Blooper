@@ -3,17 +3,33 @@ using System.Windows;
 using System.Windows.Input;
 using System.Windows.Media;
 using Blooper.Analyzer.Library;
+using Blooper.Core;
 using Blooper.Player.Song;
 
 namespace Blooper.Player.Views;
 
-public enum LaneKind { Lyrics, Chords, Stem }
+public enum LaneKind { Lyrics, Chords, Midi, Stem }
+
+/// <summary>A chord played on the MIDI keyboard, at song time; End is null while it is held.</summary>
+public sealed class PlayedChord
+{
+    public required double Start { get; init; }
+    public double? End { get; set; }
+    public required string Label { get; init; }
+    public required ChordVerdict Verdict { get; init; }
+}
 
 /// <summary>What all lanes and headers of the grid share: the song, the axis, the scroll offset, the play position.</summary>
 public sealed class GridContext
 {
     public required LoadedSong Song { get; init; }
     public required BarTimeline Timeline { get; init; }
+
+    /// <summary>The analysis as shown: the song's, or moved to C major / A minor when transposing (chords and key).</summary>
+    public required AnalysisManifest View { get; set; }
+
+    /// <summary>Chords played on the MIDI keyboard, by start time.</summary>
+    public List<PlayedChord> Played { get; } = [];
 
     /// <summary>Horizontal scroll offset in pixels.</summary>
     public double Offset { get; set; }
@@ -80,6 +96,7 @@ public sealed class LaneView : FrameworkElement
             case LaneKind.Stem when Stem is not null: DrawWave(dc, width, height); break;
             case LaneKind.Chords: DrawChords(dc, width, height); break;
             case LaneKind.Lyrics: DrawLyrics(dc, width, height); break;
+            case LaneKind.Midi: DrawPlayed(dc, width, height); break;
         }
 
         var first = Math.Max(0, (int)Math.Floor(offset / t.BarWidth));
@@ -134,10 +151,10 @@ public sealed class LaneView : FrameworkElement
     private void DrawChords(DrawingContext dc, double width, double height)
     {
         var t = Context.Timeline;
-        var key = Context.Song.Manifest.Scales.FirstOrDefault()?.Scale;
+        var key = Context.View.Scales.FirstOrDefault()?.Scale;
         var dpi = VisualTreeHelper.GetDpi(this).PixelsPerDip;
         string? previous = null;
-        foreach (var span in Context.Song.Manifest.Chapters.SelectMany(c => c.Chords))
+        foreach (var span in Context.View.Chapters.SelectMany(c => c.Chords))
         {
             if (span.Label == previous || span.Label == "N") { previous = span.Label; continue; }
             previous = span.Label;
@@ -151,6 +168,35 @@ public sealed class LaneView : FrameworkElement
                 UiBold, 15, playing ? CurrentBrush : TextBrush, dpi);
             dc.DrawLine(ChordTick, new Point(x + 1, 6), new Point(x + 1, height - 6));
             dc.DrawText(text, new Point(x + 6, (height - text.Height) / 2));
+        }
+    }
+
+    private static readonly Brush CorrectFill = Frozen(Color.FromArgb(0xC0, 0x2E, 0x9E, 0x4F));
+    private static readonly Brush WrongFill = Frozen(Color.FromArgb(0xC0, 0xC8, 0x3C, 0x3C));
+    private static readonly Brush NeutralFill = Frozen(Color.FromArgb(0xA0, 0x5A, 0x5F, 0x6B));
+
+    private void DrawPlayed(DrawingContext dc, double width, double height)
+    {
+        var t = Context.Timeline;
+        var key = Context.View.Scales.FirstOrDefault()?.Scale;
+        var dpi = VisualTreeHelper.GetDpi(this).PixelsPerDip;
+        foreach (var chord in Context.Played)
+        {
+            var x0 = t.TimeToX(chord.Start) - Context.Offset;
+            if (x0 > width) break;
+            var x1 = t.TimeToX(chord.End ?? Math.Max(chord.Start, Context.Position)) - Context.Offset;
+            if (x1 < 0) continue;
+            var box = new Rect(x0 + 1, 7, Math.Max(4, x1 - x0 - 2), height - 14);
+            var fill = chord.Verdict switch { ChordVerdict.Correct => CorrectFill, ChordVerdict.Wrong => WrongFill, _ => NeutralFill };
+            dc.DrawRoundedRectangle(fill, null, box, 4, 4);
+            var text = new FormattedText(ChordSheet.ChordName(chord.Label, key, Context.RomanChords), CultureInfo.InvariantCulture,
+                FlowDirection.LeftToRight, UiBold, 14, Brushes.White, dpi);
+            if (text.Width + 8 <= box.Width || chord.End is null)
+            {
+                dc.PushClip(new RectangleGeometry(new Rect(box.X, 0, Math.Max(box.Width, text.Width + 10), height)));
+                dc.DrawText(text, new Point(box.X + 5, (height - text.Height) / 2));
+                dc.Pop();
+            }
         }
     }
 

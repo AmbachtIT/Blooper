@@ -9,7 +9,9 @@ using System.Windows.Media;
 using Rectangle = System.Windows.Shapes.Rectangle;
 using Path = System.IO.Path;
 using Blooper.Analyzer.Library;
+using System.Diagnostics;
 using Blooper.Player.Audio;
+using Blooper.Player.Midi;
 using Blooper.Player.Song;
 using Blooper.Player.Views;
 using Microsoft.Win32;
@@ -50,6 +52,54 @@ public partial class MainWindow : Window
     private bool _dirty;
     private bool _loading;
 
+    // MIDI keyboard: held keys; a change waits until the keys settle (a chord's notes arrive over
+    // a few ms), then the chord is recognized and judged at the time the change began
+    private const double SettleMs = 40;
+    private readonly PlayerSettings _settings = PlayerSettings.Load();
+    private readonly Stopwatch _clock = Stopwatch.StartNew();
+    private readonly HashSet<int> _held = [];
+    private MidiConnection? _midi;
+    private double? _changeAt;
+    private double _lastNoteMs;
+    private PlayedChord? _open;
+    private TextBlock? _midiStatus;
+    private LaneView? _midiLane;
+    private int _shift;  // semitones the shown chords are moved from the song's (to C major / A minor)
+
+    private bool _demoMidi;
+
+    /// <summary>
+    /// Screenshots: a MIDI row with the song's chords from <paramref name="from"/> to
+    /// <paramref name="to"/> played as triads through the recognizer and the judge, every third
+    /// one a wrong chord (major and minor swapped).
+    /// </summary>
+    public void DemoMidi(double from, double to)
+    {
+        if (_context is null) return;
+        _demoMidi = true;
+        BuildGrid(keepOffset: true);
+        string[] names = ["C", "C#", "D", "D#", "E", "F", "F#", "G", "G#", "A", "A#", "B"];
+        var i = 0;
+        foreach (var span in _context.View.Chapters.SelectMany(c => c.Chords))
+        {
+            var start = span.Start.TotalSeconds;
+            if (start < from || start > to || span.Label == "N") continue;
+            var label = span.Label.Split('/')[0];
+            var n = label.Length > 1 && label[1] == '#' ? 2 : 1;
+            var root = Array.IndexOf(names, label[..n]);
+            var minor = label[n..].StartsWith('m') && !label[n..].StartsWith("maj");
+            if (++i % 3 == 0) minor = !minor;
+            int[] notes = [48 + root, 60 + root + (minor ? 3 : 4), 60 + root + 7];
+            var played = PlayedChords.Recognize(notes)!;
+            _context.Played.Add(new PlayedChord { Start = start + 0.05, End = span.End.TotalSeconds - 0.1, Label = played, Verdict = Judge(played, start + 0.05) });
+        }
+        UpdateMidiStatus("C");
+        InvalidateLanes();
+    }
+
+    /// <summary>Set before the window is made, to leave the MIDI device alone (screenshots).</summary>
+    public static bool NoMidi { get; set; }
+
     public MainWindow()
     {
         InitializeComponent();
@@ -57,6 +107,9 @@ public partial class MainWindow : Window
         _overlay.Children.Add(_playhead);
         GridArea.SizeChanged += (_, _) => UpdateScrollBar();
         CompositionTarget.Rendering += OnFrame;
+        TransposeToggle.IsChecked = _settings.Transpose;
+        if (!NoMidi && _settings.MidiDevice is { } device && MidiConnection.InputNames().Contains(device))
+            Loaded += (_, _) => ConnectMidi(device, quiet: true);
     }
 
     // ------------------------------------------------------------------ loading and saving
@@ -74,7 +127,9 @@ public partial class MainWindow : Window
             var progress = new Progress<string>(s => TitleText.Text = s);
             var song = await LoadedSong.LoadAsync(path, progress);
             _song = song;
-            _context = new GridContext { Song = song, Timeline = new BarTimeline(song.Manifest) };
+            _context = new GridContext { Song = song, Timeline = new BarTimeline(song.Manifest), View = song.Manifest };
+            _open = null;
+            ApplyTranspose();
             _engine = new PlaybackEngine(song, _context.Timeline);
             _mutedStems.Clear();
             _mutedDrumParts.Clear();
@@ -83,7 +138,6 @@ public partial class MainWindow : Window
             BuildGrid();
             ApplyGains();  // drum parts start at 0: the full drum stem already holds them
             UpdateTitle();
-            KeyText.Text = ChordSheet.KeyName(song.Manifest) is { Length: > 0 } key ? key : "?";
             EmptyHint.Visibility = Visibility.Collapsed;
             PlayButton.IsEnabled = StopButton.IsEnabled = SaveButton.IsEnabled = true;
             _lastPosition = _lastOffset = -1;
@@ -155,6 +209,184 @@ public partial class MainWindow : Window
     {
         if (!ConfirmDiscard()) { e.Cancel = true; return; }
         _engine?.Dispose();
+        _midi?.Dispose();  // also sets the keyboard back to its own key
+    }
+
+    // ------------------------------------------------------------------ transposing
+
+    /// <summary>Turns "In C" on or off without remembering it (screenshots).</summary>
+    public void SetTranspose(bool on)
+    {
+        TransposeToggle.Checked -= OnTransposeChanged;
+        TransposeToggle.Unchecked -= OnTransposeChanged;
+        TransposeToggle.IsChecked = on;
+        TransposeToggle.Checked += OnTransposeChanged;
+        TransposeToggle.Unchecked += OnTransposeChanged;
+        ApplyTranspose();
+    }
+
+    private void OnTransposeChanged(object sender, RoutedEventArgs e)
+    {
+        _settings.Transpose = TransposeToggle.IsChecked == true;
+        _settings.Save();
+        ApplyTranspose();
+    }
+
+    /// <summary>
+    /// Shows the chords in C major / A minor (as tabs-in-c.pdf) or as they are, and tells the
+    /// keyboard to sound what is played that many semitones the other way, so playing C (Am)
+    /// sounds the song's key. The song's audio itself is not changed.
+    /// </summary>
+    private void ApplyTranspose()
+    {
+        if (_context is null || _song is null) return;
+        var original = ChordSheet.KeyName(_song.Manifest);
+        if (TransposeToggle.IsChecked == true && ChordSheet.TransposeToWhiteKeys(_song.Manifest) is var (moved, shift))
+        {
+            _context.View = moved;
+            _shift = shift;
+            KeyCaption.Text = $"Key · in C, from {original}";
+        }
+        else
+        {
+            _context.View = _song.Manifest;
+            _shift = 0;
+            KeyCaption.Text = TransposeToggle.IsChecked == true && original.Length > 0 ? "Key · already on the white keys" : "Key";
+        }
+        KeyText.Text = ChordSheet.KeyName(_context.View) is { Length: > 0 } key ? key : "?";
+        TransposeToggle.ToolTip = _shift == 0
+            ? "Play in C: chords shown in C major (A minor for a minor key), and the keyboard is told to sound them in the song's key"
+            : $"Chords shown {Math.Abs(_shift)} semitone{(Math.Abs(_shift) == 1 ? "" : "s")} {(_shift > 0 ? "up" : "down")}; the keyboard is told to sound {Math.Abs(_shift)} {(_shift > 0 ? "down" : "up")}"
+              + (_midi is { CanTranspose: false } ? " (this keyboard has no MIDI output to tell)" : "");
+        _context.Played.Clear();  // judged in the other frame
+        _open = null;
+        _midi?.Transpose(-_shift);
+        UpdateMidiStatus(null);
+        InvalidateLanes();
+    }
+
+    // ------------------------------------------------------------------ MIDI keyboard
+
+    private void OnMidiButton(object sender, RoutedEventArgs e)
+    {
+        var menu = new ContextMenu { PlacementTarget = MidiButton, Placement = PlacementMode.Bottom };
+        var names = MidiConnection.InputNames();
+        if (names.Count == 0) menu.Items.Add(new MenuItem { Header = "No MIDI keyboard found", IsEnabled = false });
+        foreach (var name in names)
+        {
+            var item = new MenuItem { Header = name, IsCheckable = true, IsChecked = _midi?.Name == name };
+            item.Click += (_, _) => ConnectMidi(name, quiet: false);
+            menu.Items.Add(item);
+        }
+        menu.Items.Add(new Separator());
+        var none = new MenuItem { Header = "None", IsCheckable = true, IsChecked = _midi is null };
+        none.Click += (_, _) => DisconnectMidi();
+        menu.Items.Add(none);
+        menu.IsOpen = true;
+    }
+
+    private void ConnectMidi(string name, bool quiet)
+    {
+        if (_midi?.Name == name) return;
+        CloseMidi();
+        try
+        {
+            _midi = new MidiConnection(name);
+        }
+        catch (Exception ex)
+        {
+            if (!quiet)
+                MessageBox.Show(this, $"Could not open {name}: {ex.Message}\n\nIs another program using it?", "MIDI",
+                    MessageBoxButton.OK, MessageBoxImage.Warning);
+            return;
+        }
+        _midi.Note += (note, velocity) =>
+        {
+            var at = _engine?.Position ?? 0;  // song time when the key moved, read here on the MIDI thread
+            Dispatcher.BeginInvoke(() => OnMidiNote(note, velocity, at));
+        };
+        _midi.Transpose(-_shift);
+        MidiText.Text = name;
+        MidiButton.ToolTip = $"Playing along on {name}" + (_midi.CanTranspose ? "" : " (no MIDI output: the keyboard cannot be transposed)");
+        _settings.MidiDevice = name;
+        _settings.Save();
+        if (_song is not null) BuildGrid(keepOffset: true);
+    }
+
+    private void DisconnectMidi()
+    {
+        CloseMidi();
+        MidiText.Text = "MIDI";
+        MidiButton.ToolTip = "Choose a MIDI keyboard to play along with";
+        _settings.MidiDevice = null;
+        _settings.Save();
+        if (_song is not null) BuildGrid(keepOffset: true);
+    }
+
+    private void CloseMidi()
+    {
+        _midi?.Dispose();
+        _midi = null;
+        _held.Clear();
+        _changeAt = null;
+        if (_open is not null && _engine is not null) _open.End = _engine.Position;
+        _open = null;
+    }
+
+    private void OnMidiNote(int note, int velocity, double at)
+    {
+        if (_midi is null) return;
+        if (velocity > 0) _held.Add(note); else _held.Remove(note);
+        _lastNoteMs = _clock.Elapsed.TotalMilliseconds;
+        _changeAt ??= at;
+    }
+
+    /// <summary>Once the keys have settled: the chord now held, judged against the song where the change began.</summary>
+    private void ProcessMidi()
+    {
+        if (_changeAt is not { } at || _clock.Elapsed.TotalMilliseconds - _lastNoteMs < SettleMs) return;
+        _changeAt = null;
+        var label = PlayedChords.Recognize(_held);
+        UpdateMidiStatus(label);
+        if (label == _open?.Label) return;
+        if (_open is not null) _open.End = Math.Max(_open.Start, at);
+        _open = null;
+        if (label is not null && _context is not null && _engine is { IsPlaying: true })
+        {
+            _context.Played.RemoveAll(c => c.Start >= at);  // an earlier pass over this part (loop, seek back)
+            _open = new PlayedChord { Start = at, Label = label, Verdict = Judge(label, at) };
+            _context.Played.Add(_open);
+        }
+        _midiLane?.InvalidateVisual();
+    }
+
+    /// <summary>
+    /// Right when the chord shown at that time (or just before or after it: a change played a
+    /// little early or late) is the one played; no verdict where the song has no chord.
+    /// </summary>
+    private ChordVerdict Judge(string label, double at)
+    {
+        var verdicts = new[] { at, at + 0.3, at - 0.15 }.Select(t => PlayedChords.Judge(label, ChordAt(t))).ToList();
+        if (verdicts.Contains(ChordVerdict.Correct)) return ChordVerdict.Correct;
+        return verdicts[0];
+    }
+
+    private string? ChordAt(double t)
+    {
+        foreach (var chapter in _context!.View.Chapters)
+            foreach (var span in chapter.Chords)
+                if (span.Start.TotalSeconds <= t && t < span.End.TotalSeconds) return span.Label;
+        return null;
+    }
+
+    private void UpdateMidiStatus(string? held)
+    {
+        if (_midiStatus is null || _context is null) return;
+        var judged = _context.Played.Where(c => c.Verdict != ChordVerdict.NoChordExpected).ToList();
+        var key = _context.View.Scales.FirstOrDefault()?.Scale;
+        var now = held is null ? "" : ChordSheet.ChordName(held, key, _context.RomanChords);
+        var score = judged.Count == 0 ? "" : $"{judged.Count(c => c.Verdict == ChordVerdict.Correct)}/{judged.Count} right";
+        _midiStatus.Text = string.Join("  ·  ", new[] { now, score }.Where(x => x.Length > 0));
     }
 
     private void OnDragOver(object sender, DragEventArgs e)
@@ -177,7 +409,7 @@ public partial class MainWindow : Window
 
     // ------------------------------------------------------------------ the grid
 
-    private void BuildGrid()
+    private void BuildGrid(bool keepOffset = false)
     {
         var song = _song!;
         var ctx = _context!;
@@ -193,6 +425,14 @@ public partial class MainWindow : Window
 
         if (song.Manifest.Lyrics?.IsTimed == true) AddRow("Lyrics", LaneKind.Lyrics, null, 46, null);
         AddRow("Chords", LaneKind.Chords, null, 46, ChordModeButton());
+        _midiLane = null;
+        _midiStatus = null;
+        if (_midi is not null || _demoMidi)
+        {
+            _midiStatus = new TextBlock { FontSize = 11, Foreground = (Brush)FindResource("Dim"), TextTrimming = TextTrimming.CharacterEllipsis };
+            _midiLane = AddRow("MIDI", LaneKind.Midi, null, 50, null, _midiStatus);
+            UpdateMidiStatus(null);
+        }
         foreach (var stem in ordered)
         {
             var drums = stem.Name.Equals("drums", StringComparison.OrdinalIgnoreCase);
@@ -206,13 +446,16 @@ public partial class MainWindow : Window
         LanesGrid.Children.Add(_overlay);
 
         BuildHeaders();
-        ctx.Offset = 0;
-        HScroll.Value = 0;
+        if (!keepOffset)
+        {
+            ctx.Offset = 0;
+            HScroll.Value = 0;
+        }
         UpdateScrollBar();
-        UpdateTimeSignature(0);
+        UpdateTimeSignature(_engine?.Position ?? 0);
     }
 
-    private void AddRow(string name, LaneKind kind, StemAudio? stem, double height, FrameworkElement? extra)
+    private LaneView AddRow(string name, LaneKind kind, StemAudio? stem, double height, FrameworkElement? extra, FrameworkElement? below = null)
     {
         var row = LanesGrid.RowDefinitions.Count;
         LanesGrid.RowDefinitions.Add(new RowDefinition { Height = new GridLength(height) });
@@ -249,6 +492,7 @@ public partial class MainWindow : Window
             header.Children.Add(extra);
         }
         else if (extra is not null) stack.Children.Add(extra);
+        if (below is not null) stack.Children.Add(below);
         header.Children.Add(stack);
 
         var border = new Border
@@ -259,6 +503,7 @@ public partial class MainWindow : Window
         Grid.SetRow(border, row);
         Grid.SetColumn(border, 0);
         LanesGrid.Children.Add(border);
+        return lane;
     }
 
     private FrameworkElement ChordModeButton()
@@ -266,8 +511,8 @@ public partial class MainWindow : Window
         // shows the current view: chord names (C#) or Roman numerals (IV)
         var button = new ToggleButton { Content = "C#", Style = (Style)FindResource("Small"), Padding = new Thickness(6, 3, 6, 3), FontSize = 12, Margin = new Thickness(0),
             ToolTip = "Chord names (C#) or Roman numerals in the key (IV)", MinWidth = 34 };
-        button.Checked += (_, _) => { button.Content = "IV"; _context!.RomanChords = true; InvalidateLanes(); };
-        button.Unchecked += (_, _) => { button.Content = "C#"; _context!.RomanChords = false; InvalidateLanes(); };
+        button.Checked += (_, _) => { button.Content = "IV"; _context!.RomanChords = true; InvalidateLanes(); UpdateMidiStatus(PlayedChords.Recognize(_held)); };
+        button.Unchecked += (_, _) => { button.Content = "C#"; _context!.RomanChords = false; InvalidateLanes(); UpdateMidiStatus(PlayedChords.Recognize(_held)); };
         return button;
     }
 
@@ -530,7 +775,13 @@ public partial class MainWindow : Window
 
     private void OnFrame(object? sender, EventArgs e)
     {
+        ProcessMidi();
         if (_engine is null || _context is null) return;
+        if (_open is not null && !_engine.IsPlaying)
+        {
+            _open.End = Math.Max(_open.Start, _engine.Position);  // paused or stopped: the held chord ends there
+            _open = null;
+        }
         _engine.Tick(() => { SetOffset(0); UpdatePlayGlyph(); });
         var position = _engine.Position;
         _context.Position = position;
@@ -569,6 +820,7 @@ public partial class MainWindow : Window
         {
             // lyrics and chords highlight what is playing
             foreach (var lane in _lanes.Where(l => l.Kind != LaneKind.Stem)) lane.InvalidateVisual();
+            if (_open is not null) UpdateMidiStatus(_open.Label);
             _lastPosition = position;
             _lastOffset = _context.Offset;
             TimeText.Text = $"{Clock(position, true)} / {Clock(_engine.Duration, false)}";

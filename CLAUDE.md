@@ -11,7 +11,7 @@ Blooper (Bram's looper) is an app that will help me play and create music.
 
 ## Architecture
 * Analyzer: Takes a song as input and breaks it up into chapters and tracks.
-* Player (`src/Blooper.Player`, WPF + NAudio): loads a `.bloop` to play along: sections across, layers (lyrics, chords, stems) down, mute per stem and per drum part, loop off/song/section/bar. Section names given there are saved into the bundle's analysis.json (`Chapter.Name`).
+* Player (`src/Blooper.Player`, WPF + NAudio): loads a `.bloop` to play along: sections across, layers (lyrics, chords, stems) down, mute per stem and per drum part, loop off/song/section/bar. Section names given there are saved into the bundle's analysis.json (`Chapter.Name`). A MIDI keyboard (chosen in the top bar, remembered in `.blooper\player.json`) adds a MIDI row: held keys are recognized as chords (`PlayedChords`) and marked right (green) or wrong (red) against the song's chord there; root and major/minor count, 7ths and the bass note do not. "In C" shows the chords moved to C major / A minor (as tabs-in-c.pdf) and sends the keyboard the standard transpose messages (Universal SysEx Master Coarse Tuning, RPN coarse tuning) to sound them in the song's key; the song's audio is not shifted.
 
 ## Analyzer
 * First, separate the whole song into stems once: BS-RoFormer splits vocals from the instrumental, then BS-Roformer SW splits the instrumental into drums, bass, guitar, piano and other (organ lands in other). Stems are float WAV and sum to the mix. MDX23C DrumSep then splits the drum stem into kick, snare, toms, hi-hat, ride and crash; these are extra tracks, `drums` stays complete.
