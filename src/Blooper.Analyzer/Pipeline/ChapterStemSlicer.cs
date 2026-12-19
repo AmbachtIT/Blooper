@@ -23,6 +23,9 @@ public sealed class ChapterStemSlicer
     /// </summary>
     public const double DefaultSilenceDb = 40;
 
+    /// <summary>A track counts as active where it is within this many dB of the mix's loudest window.</summary>
+    public const double ActiveBelowMixDb = 30;
+
     private readonly IConsoleLogger _log;
     private readonly HpssSplitter _hpss;
     private readonly RepetSplitter _repet;
@@ -44,6 +47,7 @@ public sealed class ChapterStemSlicer
         double repetMarginBackground = RepetSplitter.DefaultMarginBackground,
         double repetMarginForeground = RepetSplitter.DefaultMarginForeground,
         double silenceDb = DefaultSilenceDb,
+        bool otherSplits = true,
         CancellationToken ct = default)
     {
         var result = new List<Chapter>(chapters.Count);
@@ -64,19 +68,24 @@ public sealed class ChapterStemSlicer
             {
                 var slicePath = Path.Combine(stemsDir, name + ".wav");
                 var slice = await SliceFileAsync(stem, chapter, slicePath, floatOutput: true, ct);
-                var level = WavLevel.PeakWindowDb(slice.Path) - mixDb;
+                var windows = WavLevel.WindowDb(slice.Path);
+                var level = windows.DefaultIfEmpty(-200).Max() - mixDb;
                 if (level < -silenceDb)
                 {
                     silent.Add(name);
                     continue;
                 }
-                tracks.Add(new Track(name, slice) { LevelDb = Math.Round(level, 1) });
+                tracks.Add(new Track(name, slice)
+                {
+                    LevelDb = Math.Round(level, 1),
+                    ActiveSeconds = Math.Round(WavLevel.ActiveSeconds(windows, mixDb, ActiveBelowMixDb), 2),
+                });
                 if (name.Equals("other", StringComparison.OrdinalIgnoreCase)) other = slice;
             }
             if (silent.Count > 0)
                 _log.Info($"  silent here, no track: {string.Join(", ", silent)}");
 
-            if (other is not null)
+            if (other is not null && otherSplits)
             {
                 var hpss = await _hpss.SplitAsync(other, Path.Combine(stemsDir, "hpss"), hpssMargin, hpssMargin, ct);
                 tracks.Add(new Track("other_harmonic", hpss.Harmonic));

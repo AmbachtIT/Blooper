@@ -8,3 +8,5 @@ obj/
 
 # Blooper sidecar outputs
 *.blooper/
+__pycache__/
+*.pyc

@@ -6,7 +6,7 @@ public sealed record AnalysisManifest(
     string AnalyzerVersion,
     IReadOnlyList<Chapter> Chapters)
 {
-    public const string CurrentVersion = "0.5.0";
+    public const string CurrentVersion = "0.8.0";
     public IReadOnlyList<ScaleCandidate> Scales { get; init; } = [];
 
     /// <summary>Deviation of the song's tuning from A4 = 440 Hz, in cents.</summary>
@@ -23,6 +23,22 @@ public sealed record AnalysisManifest(
 
     /// <summary>Stems left out of <see cref="Stems"/> because they are (near-)silent in the whole song.</summary>
     public IReadOnlyList<string> SilentStems { get; init; } = [];
+
+    /// <summary>No musical pulse was found; measures, tempo and meter are placeholders (60 BPM, 4/4).</summary>
+    public bool FreeTime { get; init; }
+
+    /// <summary>Analyzer version whose chord recognition made the chords (later than
+    /// <see cref="AnalyzerVersion"/> when only the chords were redone).</summary>
+    public string? ChordsVersion { get; init; }
+
+    /// <summary>The sung melody, where it could be detected with confidence; null without vocals.</summary>
+    public Melody? Melody { get; init; }
+
+    /// <summary>Gain applied to every exported stem file to avoid clipping (0 = none; null = not exported).</summary>
+    public double? StemExportGainDb { get; init; }
+
+    /// <summary>Audible stems left out of an export because they play too little (see SongExporter).</summary>
+    public IReadOnlyList<string> NotExportedStems { get; init; } = [];
 
     public Complexity? Complexity { get; init; }
 

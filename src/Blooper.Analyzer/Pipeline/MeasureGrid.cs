@@ -19,4 +19,10 @@ public sealed record MeasureGrid(
 
     /// <summary>True when 1- or 2-beat bars were folded into 4/4 by assumption.</summary>
     public bool AssumedFourFour { get; init; }
+
+    /// <summary>
+    /// No musical pulse was found (speech, free-time music): the grid is a fixed 60 BPM
+    /// placeholder so the rest of the analysis can run, not a measurement.
+    /// </summary>
+    public bool FreeTime { get; init; }
 }

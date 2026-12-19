@@ -8,16 +8,32 @@ public sealed record ChordAnalysis(IReadOnlyList<ChordSpan> Spans, IReadOnlyList
 
 /// <summary>
 /// Beat-level chord recognition: major/minor triad templates matched against the
-/// beat-synchronous chroma, smoothed with Viterbi decoding so a chord only changes
-/// when the evidence for the new one outweighs a fixed change penalty.
+/// beat-synchronous chord chroma (upper harmony plus bass, log-compressed), plus a bonus
+/// for the chord whose root the bass is playing, smoothed with Viterbi decoding so a
+/// chord only changes when the evidence for the new one outweighs a fixed change penalty.
 /// </summary>
+/// <remarks>
+/// Settings chosen on the Isophonics Beatles annotations (benchmarks/chords): against
+/// plain chroma of all harmonic stems, majmin recall went from 0.738 to 0.792 on 18 songs
+/// (0.738 to 0.784 on the half not used for tuning); deciding major/minor from the upper
+/// harmony alone where it clearly disagrees: 0.792 to 0.801 (all of it from one song, none
+/// worse). 7th chords and inversions read from
+/// chroma were wrong more often than right there, so they are not reported.
+/// </remarks>
 public static class ChordDetector
 {
     public const string NoChord = "N";
 
     // Cost of a chord change, in cosine-similarity units per beat. Higher = fewer,
     // longer chords; lower = follows passing tones and noise.
-    public const double DefaultChangePenalty = 0.15;
+    public const double DefaultChangePenalty = 0.12;
+
+    // Weight of the bass playing the chord's root (the bass chroma sums to 1 per beat).
+    public const double BassRootWeight = 0.3;
+    // Major or minor is re-decided per chord from the upper harmony alone when one third is at
+    // least this much stronger there than the other: the bass's overtones include the major
+    // third (an E bass sounds a G#), which can turn a minor chord major (Zombie: Em read as E).
+    public const double UpperThirdMargin = 0.15;
     // Beats whose harmonic stems are this far below the song's loudest beat are "N".
     public const double DefaultSilenceDb = 40.0;
 
@@ -28,6 +44,9 @@ public static class ChordDetector
     ];
 
     internal static readonly IReadOnlyList<(string Label, double[] Template)> Templates = BuildTemplates();
+
+    // Root pitch class of each template (templates are built quality by quality, root 0..11).
+    private static readonly int[] Roots = Enumerable.Range(0, Templates.Count).Select(i => i % 12).ToArray();
 
     public static IReadOnlyList<ChordSpan> Detect(
         BeatFeatures features,
@@ -45,6 +64,9 @@ public static class ChordDetector
 
         var loudness = features.HarmonicRmsDb();
         var silent = loudness.Max() - silenceDb;
+        // Chord chroma when the features have it (0.6+), else the plain harmonic chroma.
+        var chroma = features.ChordChroma.Count == n ? features.ChordChroma : features.Chroma;
+        var bass = features.BassChroma.Count == n ? features.BassChroma : null;
 
         // Emission scores: cosine similarity to each template; N wins only on silence.
         var states = Templates.Count + 1;
@@ -55,14 +77,17 @@ public static class ChordDetector
             emission[i] = new double[states];
             var isSilent = loudness[i] < silent;
             for (var s = 0; s < Templates.Count; s++)
-                emission[i][s] = isSilent ? -1 : Cosine(features.Chroma[i], Templates[s].Template);
+                emission[i][s] = isSilent ? -1
+                    : Cosine(chroma[i], Templates[s].Template) + (bass is null ? 0 : BassRootWeight * bass[i][Roots[s]]);
             emission[i][noChord] = isSilent ? 1 : -1;
         }
 
         var path = Viterbi(emission, changePenalty);
+        if (features.UpperChroma.Count == n) ThirdsFromUpper(path, features.UpperChroma, noChord);
 
         var labels = path.Select(s => s == noChord ? NoChord : Templates[s].Label).ToArray();
-        var fit = path.Select((s, i) => s == noChord ? double.NaN : emission[i][s]).ToArray();
+        // Fit without the bass bonus, so it stays a cosine similarity (used by the confidence estimate).
+        var fit = path.Select((s, i) => s == noChord ? double.NaN : Cosine(chroma[i], Templates[s].Template)).ToArray();
         var period = MeasureDetector.Median(Enumerable.Range(1, n - 1)
             .Select(i => features.BeatTimes[i] - features.BeatTimes[i - 1]));
         var spans = new List<ChordSpan>();
@@ -76,6 +101,77 @@ public static class ChordDetector
             startBeat = i;
         }
         return new ChordAnalysis(spans, labels, fit);
+    }
+
+    /// <summary>
+    /// For each run of one chord, switches major/minor (same root) when the upper harmony's
+    /// thirds clearly say the other; templates are major for 0..11, minor for 12..23.
+    /// </summary>
+    internal static void ThirdsFromUpper(int[] path, IReadOnlyList<double[]> upper, int noChord)
+    {
+        var start = 0;
+        for (var i = 1; i <= path.Length; i++)
+        {
+            if (i < path.Length && path[i] == path[start]) continue;
+            var s = path[start];
+            if (s != noChord)
+            {
+                var root = s % 12;
+                var minor = s >= 12;
+                double m3 = 0, M3 = 0;
+                for (var b = start; b < i; b++) { m3 += upper[b][(root + 3) % 12]; M3 += upper[b][(root + 4) % 12]; }
+                var flip = minor ? M3 > m3 * (1 + UpperThirdMargin) : m3 > M3 * (1 + UpperThirdMargin);
+                if (flip)
+                    for (var b = start; b < i; b++) path[b] = minor ? root : 12 + root;
+            }
+            start = i;
+        }
+    }
+
+    // A beat's bass note: its strongest pitch class in the bass stem, if it has this share of the beat.
+    public const double BassNoteShare = 0.3;
+
+    private static readonly string[] NoteNames = ["C", "C#", "D", "D#", "E", "F", "F#", "G", "G#", "A", "A#", "B"];
+
+    // Chord tones above the root that may be in the bass (an inversion), per chord suffix.
+    private static readonly Dictionary<string, int[]> InversionTones = new()
+    {
+        [""] = [4, 7], ["m"] = [3, 7], ["7"] = [4, 7, 10], ["maj7"] = [4, 7, 11], ["m7"] = [3, 7, 10],
+        ["sus4"] = [5, 7], ["sus2"] = [2, 7],
+    };
+
+    /// <summary>
+    /// Slash chords: a chord gets its bass note ("D/F#") when the bass stem clearly plays another
+    /// chord tone than the root: on the chord's first beat and on at least half of its beats,
+    /// that note has at least <see cref="BassNoteShare"/> of the beat's bass (C2..B4).
+    /// </summary>
+    /// <remarks>
+    /// Run after <see cref="ChordQualityRefiner"/>, which fixes the roots of inversions the bass
+    /// bonus got wrong. Measured on the Beatles: majmin_inv 0.797 -> 0.800; on 9 Billboard songs
+    /// 0.672 -> 0.673. A lower share (0.25, 0.2), or the strongest note over the whole chord,
+    /// made majmin_inv worse on both.
+    /// </remarks>
+    public static IReadOnlyList<ChordSpan> AddBassNotes(IReadOnlyList<ChordSpan> spans, BeatFeatures features)
+        => features.BassNotes.Count != features.Count ? spans
+            : spans.Select(s => BassNote(s, features.BeatTimes, features.BassNotes) is { } bass ? s with { Label = $"{s.Label}/{bass}" } : s).ToList();
+
+    internal static string? BassNote(ChordSpan span, IReadOnlyList<double> beatTimes, IReadOnlyList<double[]> bassNotes)
+    {
+        var label = span.Label;
+        if (label == NoChord || label.Contains('/')) return null;
+        var rootName = label.Length > 1 && label[1] == '#' ? label[..2] : label[..1];
+        var root = Array.IndexOf(NoteNames, rootName);
+        if (root < 0 || !InversionTones.TryGetValue(label[rootName.Length..], out var tones)) return null;
+
+        var start = span.Start.TotalSeconds - 1e-3;
+        var end = span.End.TotalSeconds - 1e-3;
+        var notes = Enumerable.Range(0, Math.Min(beatTimes.Count, bassNotes.Count))
+            .Where(i => beatTimes[i] >= start && beatTimes[i] < end)
+            .Select(i => bassNotes[i] is { Length: 12 } row && row.Max() >= BassNoteShare ? Array.IndexOf(row, row.Max()) : -1)
+            .ToList();
+        if (notes.Count == 0 || notes[0] < 0 || notes.Count(n => n == notes[0]) * 2 < notes.Count) return null;
+        var interval = ((notes[0] - root) % 12 + 12) % 12;
+        return tones.Contains(interval) ? NoteNames[notes[0]] : null;
     }
 
     /// <summary>The spans overlapping [start, end), clipped to that range.</summary>

@@ -117,3 +117,26 @@ public class MeasureDetectorTests
         }
     }
 }
+
+public class FreeTimeTests
+{
+    [Fact]
+    public void FreeTimeGridIsOneBeatPerSecondInBarsOfFour()
+    {
+        var (beats, downbeats) = MeasureDetector.FreeTimeBeats(10.5);
+        Assert.Equal(10, beats.Length);
+        Assert.Equal([0.0, 4.0, 8.0], downbeats);
+        var grid = MeasureDetector.BuildGrid(beats, downbeats, 10.5);
+        Assert.Equal(4, grid.BeatsPerMeasure);
+        Assert.Equal(60, grid.Bpm, 1);
+    }
+
+    [Fact]
+    public void FreeTimeHasZeroBeatConfidence()
+    {
+        var grid = new MeasureGrid(60, 4, [], []) { FreeTime = true, BeatConfidence = 0.99, DownbeatConfidence = 0.99 };
+        var score = SongAssessor.BeatConfidence(grid);
+        Assert.Equal(0, score.Score);
+        Assert.Contains("no musical pulse", score.Basis);
+    }
+}

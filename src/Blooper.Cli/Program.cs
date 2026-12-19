@@ -1,4 +1,7 @@
 using System.Globalization;
+using System.Diagnostics;
+using System.Text.Json;
+using Blooper.Analyzer.Library;
 using Blooper.Analyzer.Pipeline;
 using Blooper.Core;
 using Blooper.Tools;
@@ -11,6 +14,8 @@ return command switch
     "bootstrap" => await RunBootstrapAsync(log),
     "analyze" => await RunAnalyzeAsync(args, log),
     "lyrics" => await RunLyricsAsync(args, log),
+    "library" => await RunLibraryAsync(args, log),
+    "refresh" or "retab" => await RunRefreshAsync(args, log),
     "help" or "-h" or "--help" => PrintHelp(),
     _ => Unknown(command),
 };
@@ -43,6 +48,10 @@ static async Task<int> RunAnalyzeAsync(string[] args, IConsoleLogger log)
     var instrumentModel = StemSeparator.DefaultInstrumentModel;
     string? drumModel = StemSeparator.DefaultDrumModel;
     var silenceDb = ChapterStemSlicer.DefaultSilenceDb;
+    string? workDir = null;
+    var otherSplits = true;
+    var melody = true;
+    var checkTools = true;
     var hpssMargin = HpssSplitter.DefaultMargin;
     var repetMarginBg = RepetSplitter.DefaultMarginBackground;
     var repetMarginFg = RepetSplitter.DefaultMarginForeground;
@@ -62,6 +71,22 @@ static async Task<int> RunAnalyzeAsync(string[] args, IConsoleLogger log)
         else if (args[i] == "--vocal-model" && i + 1 < args.Length)
         {
             vocalModel = args[++i];
+        }
+        else if (args[i] == "--work-dir" && i + 1 < args.Length)
+        {
+            workDir = Path.GetFullPath(args[++i]);
+        }
+        else if (args[i] == "--no-other-splits")
+        {
+            otherSplits = false;
+        }
+        else if (args[i] == "--no-melody")
+        {
+            melody = false;
+        }
+        else if (args[i] == "--skip-tool-check")
+        {
+            checkTools = false;
         }
         else if (args[i] == "--drum-model" && i + 1 < args.Length)
         {
@@ -110,19 +135,22 @@ static async Task<int> RunAnalyzeAsync(string[] args, IConsoleLogger log)
     static bool TryParsePositive(string s, out double value)
         => double.TryParse(s, NumberStyles.Float, CultureInfo.InvariantCulture, out value) && value > 0;
 
-    log.Info("Checking required tools…");
-    var bootstrap = new ToolBootstrap(log);
-    var reports = await bootstrap.EnsureAllAsync();
-    PrintReports(reports, log);
-    if (reports.Any(r => !r.Ok))
+    if (checkTools)
     {
-        log.Error("One or more required tools are missing. Aborting.");
-        return 1;
+        log.Info("Checking required tools…");
+        var bootstrap = new ToolBootstrap(log);
+        var reports = await bootstrap.EnsureAllAsync();
+        PrintReports(reports, log);
+        if (reports.Any(r => !r.Ok))
+        {
+            log.Error("One or more required tools are missing. Aborting.");
+            return 1;
+        }
     }
 
     var stemModel = StemSeparator.Describe(vocalModel, instrumentModel);
     log.Info($"Analyzing: {path} (stems: {stemModel})");
-    var sidecar = Decoder.GetDefaultSidecarDir(path);
+    var sidecar = workDir ?? Decoder.GetDefaultSidecarDir(path);
 
     var decoded = await new Decoder(log).DecodeAsync(path, sidecar);
     log.Info($"  {(decoded.FromCache ? "cached" : "decoded")}: {decoded.Decoded.Path}");
@@ -135,7 +163,7 @@ static async Task<int> RunAnalyzeAsync(string[] args, IConsoleLogger log)
     log.Info($"  {(stems.FromCache ? "cached" : "separated")} ({stems.Model}): {string.Join(", ", stems.Stems.Keys.Order())}");
 
     var features = await new FeatureExtractor(log).ExtractAsync(
-        decoded.Decoded, stems, MeasureDetector.BeatsJsonPath(sidecar), Path.Combine(sidecar, "features.json"));
+        decoded.Decoded, stems, MeasureDetector.GridBeatsJsonPath(sidecar, grid), Path.Combine(sidecar, "features.json"));
     var tuningCents = features.TuningSemitones * 100;
 
     var songScales = ScaleDetector.Analyze(features);
@@ -144,6 +172,11 @@ static async Task<int> RunAnalyzeAsync(string[] args, IConsoleLogger log)
     var chordAnalysis = ChordDetector.Analyze(features);
     var chords = chordAnalysis.Spans;
     log.Info($"  chords: {chords.Count(c => c.Label != ChordDetector.NoChord)} chord spans");
+    chords = await new ChordQualityRefiner(log).RefineAsync(chords,
+        stems.Stems.Where(kv => !kv.Key.Equals("vocals", StringComparison.OrdinalIgnoreCase) && !StemSet.IsDrumPart(kv.Key))
+            .Select(kv => kv.Value.Path).ToList(),
+        sidecar);
+    chords = ChordDetector.AddBassNotes(chords, features);
 
     var fingerprints = MeasureFingerprinter.Fingerprint(features, grid.Measures);
     var segmenter = new ChapterSegmenter(log);
@@ -160,7 +193,7 @@ static async Task<int> RunAnalyzeAsync(string[] args, IConsoleLogger log)
                  $"@ {ch.Bpm:F1} BPM, {FormatScales(ch.Scales.Take(1).ToList())}; {FormatChords(ch)}");
 
     var sliced = await new ChapterStemSlicer(log).SliceAsync(
-        decoded.Decoded, stems, annotated, sidecar, hpssMargin, repetMarginBg, repetMarginFg, silenceDb);
+        decoded.Decoded, stems, annotated, sidecar, hpssMargin, repetMarginBg, repetMarginFg, silenceDb, otherSplits);
     // Rhythmic complexity counts only the stems that actually play in the chapter.
     var withTracks = sliced.Select(ch => ch with
     {
@@ -180,11 +213,19 @@ static async Task<int> RunAnalyzeAsync(string[] args, IConsoleLogger log)
     {
         Scales = songScales,
         TuningCents = tuningCents,
+        FreeTime = grid.FreeTime,
+        ChordsVersion = AnalysisManifest.CurrentVersion,
         StemModel = stems.Model,
     };
     var lyrics = await ResolveLyricsAsync(
         lyricsOptions with { FilePath = lyricsOptions.FilePath ?? LyricsReader.FindNextTo(path) },
         stems.Vocals, sidecar, log);
+    var vocalsAudible = songStems.Any(t => t.Stem == "vocals");
+    if (melody && vocalsAudible && stems.Vocals is { } vocalWave)
+        manifest = manifest with
+        {
+            Melody = await new MelodyDetector(log).DetectAsync(vocalWave.Path, tuningCents, Path.Combine(sidecar, "melody.json")),
+        };
     manifest = WithLyrics(manifest with
     {
         Stems = songStems,
@@ -337,9 +378,14 @@ static (IReadOnlyList<Track> Tracks, IReadOnlyList<string> Silent) StemTracks(Wa
     var silent = new List<string>();
     foreach (var (name, wave) in stems.Stems.OrderBy(kv => kv.Key, StringComparer.OrdinalIgnoreCase))
     {
-        var level = WavLevel.PeakWindowDb(wave.Path) - mixDb;
+        var windows = WavLevel.WindowDb(wave.Path);
+        var level = windows.DefaultIfEmpty(-200).Max() - mixDb;
         if (level < -silenceDb) silent.Add(name);
-        else tracks.Add(new Track(name, wave) { LevelDb = Math.Round(level, 1) });
+        else tracks.Add(new Track(name, wave)
+        {
+            LevelDb = Math.Round(level, 1),
+            ActiveSeconds = Math.Round(WavLevel.ActiveSeconds(windows, mixDb, ChapterStemSlicer.ActiveBelowMixDb), 2),
+        });
     }
     return (tracks, silent);
 }
@@ -369,6 +415,307 @@ static void LogAssessment(AnalysisManifest manifest, IConsoleLogger log)
         log.Info($"  confidence: {F(conf.Overall)} (" +
                  string.Join(", ", conf.Components.Select(kv => $"{kv.Key} {F(kv.Value.Score)}")) +
                  $"; weakest: {conf.Weakest})");
+}
+
+static async Task<int> RunLibraryAsync(string[] args, IConsoleLogger log)
+{
+    if (args.Length < 2)
+    {
+        log.Error("Usage: blooper library <queue-file> --library <dir> --out <dir> [--max <n>] (see `blooper help`)");
+        return 2;
+    }
+    var queuePath = args[1];
+    string? library = null, output = null;
+    var max = int.MaxValue;
+    var minFreeBytes = 100e9;
+    var extra = new List<string>();
+    for (var i = 2; i < args.Length; i++)
+    {
+        if (args[i] == "--library" && i + 1 < args.Length) library = Path.GetFullPath(args[++i]);
+        else if (args[i] == "--out" && i + 1 < args.Length) output = Path.GetFullPath(args[++i]);
+        else if (args[i] == "--max" && i + 1 < args.Length && int.TryParse(args[++i], out var m)) max = m;
+        else if (args[i] == "--min-free-gb" && i + 1 < args.Length && double.TryParse(args[++i], NumberStyles.Float, CultureInfo.InvariantCulture, out var gb)) minFreeBytes = gb * 1e9;
+        else extra.Add(args[i]); // passed on to analyze
+    }
+    if (library is null || output is null || !File.Exists(queuePath) || !Directory.Exists(library))
+    {
+        log.Error("Need an existing queue file, --library <dir> and --out <dir>.");
+        return 2;
+    }
+    if (output.StartsWith(library + Path.DirectorySeparatorChar, StringComparison.OrdinalIgnoreCase) || output.Equals(library, StringComparison.OrdinalIgnoreCase))
+    {
+        log.Error("--out must be outside the library folder.");
+        return 2;
+    }
+
+    log.Info("Checking required tools…");
+    var reports = await new ToolBootstrap(log).EnsureAllAsync();
+    PrintReports(reports, log);
+    if (reports.Any(r => !r.Ok)) return 1;
+
+    // The queue is re-read before every song, so it can be regenerated while this runs
+    // (e.g. when songs are added to the library).
+    static List<string> ReadQueue(string path) => File.ReadAllLines(path)
+        .Select(l => l.Trim()).Where(l => l.Length > 0 && !l.StartsWith('#'))
+        .Select(l => l.Split('\t')[0].Trim().Replace('\\', '/')).Distinct(StringComparer.OrdinalIgnoreCase).ToList();
+
+    var catalog = Catalog.Load(output);
+    var stopFile = Path.Combine(output, "STOP");
+    var attempted = new HashSet<string>(StringComparer.OrdinalIgnoreCase);
+    var done = 0;
+    var queue = ReadQueue(queuePath);
+    while (done < max)
+    {
+        if (File.Exists(stopFile))
+        {
+            log.Info($"STOP file found ({stopFile}); stopping.");
+            break;
+        }
+        // Leave room on the disk: stems take about 100 MB per minute of music.
+        var free = new DriveInfo(Path.GetPathRoot(output)!).AvailableFreeSpace;
+        if (free < minFreeBytes)
+        {
+            log.Warn($"Only {free / 1e9:F0} GB free on {Path.GetPathRoot(output)} (minimum {minFreeBytes / 1e9:F0} GB); stopping.");
+            break;
+        }
+        queue = ReadQueue(queuePath);
+        string? next = null;
+        foreach (var candidate in queue)
+        {
+            if (attempted.Contains(candidate)) continue;
+            // Done before (ok, or failed: retry failures with a new run after removing them from catalog.json).
+            if (catalog.Find(candidate) is not null) continue;
+            var file = new FileInfo(Path.Combine(library, candidate));
+            if (!file.Exists) continue;
+            // still being copied?
+            if (DateTime.UtcNow - file.LastWriteTimeUtc < TimeSpan.FromMinutes(2)) continue;
+            next = candidate;
+            break;
+        }
+        if (next is null) break;
+        attempted.Add(next);
+
+        var n = queue.IndexOf(next);
+        var rel = next;
+        var source = Path.Combine(library, rel);
+        var outDir = Path.Combine(output, Path.GetDirectoryName(rel) ?? "", Path.GetFileNameWithoutExtension(rel));
+        var outRel = Path.GetRelativePath(output, outDir);
+        var md5 = Catalog.Md5Of(source);
+
+        log.Info("");
+        log.Info($"===== [{n + 1}/{queue.Count}] {rel}");
+        var watch = Stopwatch.StartNew();
+        var work = Path.Combine(output, ".work", md5);
+        try
+        {
+            var (artist, title) = await SongInfo.ReadAsync(source, rel);
+            if (catalog.Entries.FirstOrDefault(e => e.Status == "ok" && e.Md5 == md5) is { } twin
+                && Directory.Exists(Path.Combine(output, twin.OutputFolder)))
+            {
+                log.Info($"  same content as {twin.FileName}; copying its results.");
+                CopyDirectory(Path.Combine(output, twin.OutputFolder), outDir);
+                catalog.Upsert(twin with
+                {
+                    FileName = rel, Artist = artist, Title = title, OutputFolder = outRel,
+                    ProcessedAt = DateTimeOffset.UtcNow, ProcessingSeconds = watch.Elapsed.TotalSeconds,
+                });
+            }
+            else
+            {
+                var code = await RunAnalyzeAsync(
+                    ["analyze", source, "--work-dir", work, "--no-other-splits", "--skip-tool-check", .. extra], log);
+                if (code != 0) throw new InvalidOperationException($"analysis exited with {code}");
+                var manifest = await ManifestWriter.ReadAsync(Path.Combine(work, "manifest.json"));
+                // Damaged files (e.g. zeroed blocks) decode to a fraction of their length, with
+                // decoder errors. Short without errors is a wrong header, not damage.
+                var decodedSeconds = manifest.Source.Duration.TotalSeconds;
+                if (decodedSeconds < 5)
+                    throw new InvalidOperationException($"source file too short: decoded {decodedSeconds:F0} s");
+                if (await SongInfo.ContainerSecondsAsync(source) is { } claimed && decodedSeconds < 0.5 * claimed
+                    && await SongInfo.DecodeErrorsAsync(source) is { } decodeError)
+                    throw new InvalidOperationException(
+                        $"source file damaged: decoded {decodedSeconds:F0} s of {claimed:F0} s ({decodeError})");
+                var stems = await new SongExporter(log).ExportAsync(manifest, outDir, artist, title);
+                catalog.Upsert(new CatalogEntry
+                {
+                    FileName = rel,
+                    Md5 = md5,
+                    Status = "ok",
+                    Artist = artist,
+                    Title = title,
+                    LengthSeconds = manifest.Source.Duration.TotalSeconds,
+                    Key = ChordSheet.KeyName(manifest),
+                    Time = ChordSheet.TimeSignature(manifest),
+                    StemCount = stems.Count,
+                    Stems = stems,
+                    Quality = manifest.Confidence?.Overall,
+                    QualityWeakest = manifest.Confidence?.Weakest ?? "",
+                    Complexity = manifest.Complexity?.Overall,
+                    OutputFolder = outRel,
+                    ProcessedAt = DateTimeOffset.UtcNow,
+                    ProcessingSeconds = watch.Elapsed.TotalSeconds,
+                });
+            }
+            done++;
+            log.Info($"  done in {watch.Elapsed:mm\\:ss}");
+        }
+        catch (Exception ex) when (ex is not OperationCanceledException)
+        {
+            log.Error($"  failed: {ex.Message}");
+            catalog.Upsert(new CatalogEntry
+            {
+                FileName = rel, Md5 = md5, Status = "failed", Error = ex.Message, OutputFolder = outRel,
+                ProcessedAt = DateTimeOffset.UtcNow, ProcessingSeconds = watch.Elapsed.TotalSeconds,
+            });
+        }
+        finally
+        {
+            try { if (Directory.Exists(work)) Directory.Delete(work, recursive: true); }
+            catch (IOException ex) { log.Warn($"  could not delete work folder {work}: {ex.Message}"); }
+        }
+
+        catalog.SaveJson();
+        if (!catalog.TrySaveWorkbook(out var error))
+            log.Warn($"  could not write {Catalog.WorkbookFile} ({error}); will retry after the next song.");
+    }
+
+    var ok = catalog.Entries.Count(e => e.Status == "ok");
+    log.Info($"Library: {ok} analyzed, {catalog.Entries.Count - ok} failed, {queue.Count} in queue.");
+    return 0;
+}
+
+// Regenerates the derived outputs of every analyzed song from its analysis.json and stems:
+// tabs.txt, tabs.pdf, the Key column, and karaoke.mp3 when missing (or always with --karaoke).
+static async Task<int> RunRefreshAsync(string[] args, IConsoleLogger log)
+{
+    if (args.Length < 2 || !Directory.Exists(args[1]))
+    {
+        log.Error("Usage: blooper refresh <library output folder> [--library <dir>] [--karaoke] [--chords] [--melody] [--only <text>]");
+        return 2;
+    }
+    var output = Path.GetFullPath(args[1]);
+    string? library = null; // --library <dir>: re-read artist and title from the song files too
+    var forceKaraoke = false;
+    var redoChords = false; // --chords: redo chord recognition from the exported stems
+    var addMelody = false;  // --melody: detect the melody from the exported vocal stem where missing
+    string? only = null;    // --only <text>: just the songs whose file name contains it
+    for (var i = 2; i < args.Length; i++)
+    {
+        if (args[i] == "--library" && i + 1 < args.Length) library = Path.GetFullPath(args[++i]);
+        else if (args[i] == "--karaoke") forceKaraoke = true;
+        else if (args[i] == "--chords") redoChords = true;
+        else if (args[i] == "--melody") addMelody = true;
+        else if (args[i] == "--only" && i + 1 < args.Length) only = args[++i];
+    }
+    var exporter = new SongExporter(log);
+    var karaokeCount = 0;
+    var catalog = Catalog.Load(output);
+    var count = 0;
+    var chordCount = 0;
+    var melodyCount = 0;
+    var catalogChanged = false;
+    foreach (var entry in catalog.Entries.Where(e => e.Status == "ok"
+                 && (only is null || e.FileName.Contains(only, StringComparison.OrdinalIgnoreCase))).ToList())
+    {
+        var dir = Path.Combine(output, entry.OutputFolder);
+        var analysis = Path.Combine(dir, SongExporter.AnalysisFile);
+        if (!File.Exists(analysis)) continue;
+        var manifest = await ManifestWriter.ReadAsync(analysis);
+        var (artist, title) = library is not null && File.Exists(Path.Combine(library, entry.FileName))
+            ? await SongInfo.ReadAsync(Path.Combine(library, entry.FileName), entry.FileName)
+            : (entry.Artist, entry.Title);
+        if (redoChords && manifest.ChordsVersion != AnalysisManifest.CurrentVersion)
+        {
+            try
+            {
+                manifest = await RedoChordsAsync(manifest, dir, log);
+                await new ManifestWriter(log).WriteAsync(manifest, analysis);
+                chordCount++;
+            }
+            catch (Exception e) when (e is not OperationCanceledException)
+            {
+                log.Warn($"  chords not redone for {entry.FileName}: {e.Message}");
+            }
+        }
+        var vocals = Path.Combine(dir, SongExporter.StemsFolder, "vocals.wav");
+        if (addMelody && manifest.Melody is null && File.Exists(vocals))
+        {
+            try
+            {
+                var json = Path.Combine(Path.GetTempPath(), $"blooper-melody-{Guid.NewGuid():N}.json");
+                try { manifest = manifest with { Melody = await new MelodyDetector(log).DetectAsync(vocals, manifest.TuningCents, json) }; }
+                finally { if (File.Exists(json)) File.Delete(json); }
+                await new ManifestWriter(log).WriteAsync(manifest, analysis);
+                melodyCount++;
+            }
+            catch (Exception e) when (e is not OperationCanceledException)
+            {
+                log.Warn($"  melody not detected for {entry.FileName}: {e.Message}");
+            }
+        }
+        SongExporter.WriteTabs(manifest, dir, artist, title);
+        var karaoke = Path.Combine(dir, SongExporter.KaraokeFile);
+        if (forceKaraoke || !File.Exists(karaoke))
+        {
+            // From the exported stems (relative to analysis.json), undoing their export gain.
+            var stems = SongExporter.KaraokeStems(manifest.Stems).Select(p => Path.Combine(dir, p)).Where(File.Exists).ToList();
+            if (await exporter.WriteKaraokeAsync(stems, -(manifest.StemExportGainDb ?? 0), karaoke, artist, title)) karaokeCount++;
+        }
+        var updated = entry with { Key = ChordSheet.KeyName(manifest), Artist = artist, Title = title };
+        if (updated != entry) { catalog.Upsert(updated); catalogChanged = true; }
+        count++;
+        if (count % 25 == 0) log.Info($"  {count} songs refreshed");
+    }
+    // Only when something changed: a refresh of some songs may run beside a library run.
+    if (catalogChanged)
+    {
+        catalog.SaveJson();
+        if (!catalog.TrySaveWorkbook(out var error)) log.Warn($"could not write {Catalog.WorkbookFile}: {error}");
+    }
+    log.Info($"Refreshed {count} songs (tabs.txt, tabs.pdf; {karaokeCount} karaoke.mp3 written; chords redone for {chordCount}; melody added to {melodyCount}).");
+    return 0;
+}
+
+// Redoes chord recognition for an analyzed song from its exported stems and beat grid.
+// Only the chords change: key, chapters, confidence and complexity stay as they were.
+static async Task<AnalysisManifest> RedoChordsAsync(AnalysisManifest manifest, string dir, IConsoleLogger log)
+{
+    var stems = Directory.EnumerateFiles(Path.Combine(dir, SongExporter.StemsFolder), "*.wav")
+        .ToDictionary(p => Path.GetFileNameWithoutExtension(p), p => p, StringComparer.OrdinalIgnoreCase);
+    var beats = manifest.Chapters.SelectMany(c => c.Measures).SelectMany(m => m.Beats)
+        .Select(b => b.TotalSeconds).Distinct().Order().ToArray();
+    if (beats.Length < 2) throw new InvalidOperationException("no beat grid");
+
+    var temp = Path.Combine(Path.GetTempPath(), "blooper-chords-" + Guid.NewGuid().ToString("N"));
+    Directory.CreateDirectory(temp);
+    try
+    {
+        var beatsJson = Path.Combine(temp, "beats.json");
+        await File.WriteAllTextAsync(beatsJson, JsonSerializer.Serialize(new { beats, downbeats = Array.Empty<double>() }));
+        var features = await new FeatureExtractor(log).ExtractForChordsAsync(stems, beatsJson, Path.Combine(temp, "features.json"));
+        var chords = ChordDetector.AddBassNotes(await new ChordQualityRefiner(log).RefineAsync(ChordDetector.Analyze(features).Spans,
+            stems.Where(kv => !kv.Key.Equals("vocals", StringComparison.OrdinalIgnoreCase) && !StemSet.IsDrumPart(kv.Key))
+                .Select(kv => kv.Value).ToList(),
+            temp), features);
+        return manifest with
+        {
+            Chapters = manifest.Chapters.Select(c => c with { Chords = ChordDetector.Clip(chords, c.Start, c.End) }).ToList(),
+            ChordsVersion = AnalysisManifest.CurrentVersion,
+        };
+    }
+    finally
+    {
+        Directory.Delete(temp, recursive: true);
+    }
+}
+
+static void CopyDirectory(string from, string to)
+{
+    foreach (var dir in Directory.EnumerateDirectories(from, "*", SearchOption.AllDirectories))
+        Directory.CreateDirectory(Path.Combine(to, Path.GetRelativePath(from, dir)));
+    Directory.CreateDirectory(to);
+    foreach (var file in Directory.EnumerateFiles(from, "*", SearchOption.AllDirectories))
+        File.Copy(file, Path.Combine(to, Path.GetRelativePath(from, file)), overwrite: true);
 }
 
 static int PrintHelp()
@@ -401,6 +748,17 @@ static int PrintHelp()
             --no-auto-lyrics                        Don't use speech recognition for lyrics.
             --lyrics-model <name>                   Whisper model (default: turbo; e.g. large-v3, medium, small).
             --lyrics-language <code>                Language of the lyrics, e.g. en (default: auto-detect).
+          blooper library <queue> --library <dir> --out <dir> [--max <n>] [--min-free-gb <n>] [analyze options]
+                                                  Analyze the songs listed in <queue> (paths relative to
+                                                  --library, one per line, in order) into a mirrored folder
+                                                  tree under --out, with catalog.json and songs.xlsx.
+                                                  Resumes where it left off; create <out>\STOP to stop.
+                                                  Stops when the output drive has less than --min-free-gb
+                                                  free (default 100).
+          blooper refresh <out> [--library <dir>] [--karaoke]
+                                                  Rewrite tabs.txt and tabs.pdf of every analyzed song, and
+                                                  karaoke.mp3 where missing (--karaoke: all). --library re-reads
+                                                  artist and title. Not while a library run uses <out>.
           blooper lyrics <path> [<file>] [opts]   Add or replace lyrics in an existing analysis (no re-analysis);
                                                   takes the same lyrics options.
           blooper help                            Show this help

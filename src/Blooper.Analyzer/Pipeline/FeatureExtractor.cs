@@ -18,6 +18,27 @@ public sealed record BeatFeatures(
     /// </summary>
     public IReadOnlyDictionary<string, double[][]> Onsets16 { get; init; } = new Dictionary<string, double[][]>();
 
+    /// <summary>
+    /// Chroma for chord recognition: the upper harmony (guitar, piano, other) and the bass,
+    /// each log-compressed, summed per pitch class. Empty for features from before 0.6.
+    /// </summary>
+    public IReadOnlyList<double[]> ChordChroma { get; init; } = [];
+
+    /// <summary>The upper-harmony part of <see cref="ChordChroma"/> (without the bass). Empty before 0.7.</summary>
+    public IReadOnlyList<double[]> UpperChroma { get; init; } = [];
+
+    /// <summary>The bass stem's pitch classes per beat (summing to 1, or all 0 without bass).</summary>
+    public IReadOnlyList<double[]> BassChroma { get; init; } = [];
+
+    /// <summary>
+    /// The bass stem's pitch classes per beat from C2..B4, uncompressed, summing to 1 (0 without
+    /// bass): which note the bass plays, for slash chords. Empty before 0.8.
+    /// </summary>
+    public IReadOnlyList<double[]> BassNotes { get; init; } = [];
+
+    /// <summary>Upper-harmony stems for <see cref="ChordChroma"/>: the harmonic stems without bass.</summary>
+    public static readonly string[] UpperStemNames = ["guitar", "piano", "other"];
+
     public int Count => BeatTimes.Count;
 
     /// <summary>Loudness of the harmonic stems (bass, other, guitar, piano) per beat, in dB.</summary>
@@ -49,6 +70,9 @@ public sealed record BeatFeatures(
             foreach (var p in o.EnumerateObject())
                 onsets[p.Name] = p.Value.EnumerateArray().Select(Row).ToArray();
 
+        static List<double[]> Rows(JsonElement root, string name)
+            => root.TryGetProperty(name, out var e) ? e.EnumerateArray().Select(Row).ToList() : [];
+
         return new BeatFeatures(
             Row(root.GetProperty("beat_times")),
             root.GetProperty("chroma").EnumerateArray().Select(Row).ToList(),
@@ -57,6 +81,10 @@ public sealed record BeatFeatures(
             root.GetProperty("tuning").GetDouble())
         {
             Onsets16 = onsets,
+            ChordChroma = Rows(root, "chord_chroma"),
+            BassChroma = Rows(root, "bass_chroma"),
+            UpperChroma = Rows(root, "upper_chroma"),
+            BassNotes = Rows(root, "bass_notes"),
         };
     }
 }
@@ -76,7 +104,9 @@ public sealed class FeatureExtractor
         var inputs = new[] { mix.Path, beatsJson }.Concat(stems.Stems.Values.Select(s => s.Path));
         var cached = File.Exists(outputPath)
             && inputs.All(p => File.GetLastWriteTimeUtc(outputPath) >= File.GetLastWriteTimeUtc(p))
-            && (await File.ReadAllTextAsync(outputPath, ct)).Contains("\"onsets16\"", StringComparison.Ordinal);
+            && (await File.ReadAllTextAsync(outputPath, ct)) is var text
+            && text.Contains("\"onsets16\"", StringComparison.Ordinal)
+            && text.Contains("\"bass_notes\"", StringComparison.Ordinal);
 
         if (!cached)
         {
@@ -93,6 +123,7 @@ public sealed class FeatureExtractor
                     "--harmonic", .. harmonic,
                     "--stem", .. stems.Stems.Where(kv => !StemSet.IsDrumPart(kv.Key)).Select(kv => $"{kv.Key}={kv.Value.Path}"),
                     "--beats", beatsJson,
+                    .. ChordStemArgs(stems.Stems.ToDictionary(kv => kv.Key, kv => kv.Value.Path)),
                     "--out", outputPath,
                 ],
                 _log, streamOutput: false, ct);
@@ -103,5 +134,35 @@ public sealed class FeatureExtractor
         }
 
         return BeatFeatures.Parse(await File.ReadAllTextAsync(outputPath, ct));
+    }
+
+    /// <summary>
+    /// Only what chord recognition needs (chroma, chord chroma, stem loudness), from stem
+    /// files by name: used to redo the chords of an analysis without separating again.
+    /// </summary>
+    public async Task<BeatFeatures> ExtractForChordsAsync(
+        IReadOnlyDictionary<string, string> stems, string beatsJson, string outputPath, CancellationToken ct = default)
+    {
+        var harmonic = StemSet.HarmonicStemNames.Where(stems.ContainsKey).Select(n => stems[n]).ToList();
+        if (harmonic.Count == 0) throw new InvalidOperationException("No harmonic stems (bass, guitar, piano, other).");
+        await PythonEnvironment.RunScriptAsync(
+            "features.py",
+            [
+                "--chords-only",
+                "--harmonic", .. harmonic,
+                "--stem", .. harmonic.Select(p => $"{Path.GetFileNameWithoutExtension(p)}={p}"),
+                "--beats", beatsJson,
+                .. ChordStemArgs(stems),
+                "--out", outputPath,
+            ],
+            _log, streamOutput: false, ct);
+        return BeatFeatures.Parse(await File.ReadAllTextAsync(outputPath, ct));
+    }
+
+    private static IEnumerable<string> ChordStemArgs(IReadOnlyDictionary<string, string> stems)
+    {
+        var upper = BeatFeatures.UpperStemNames.Where(stems.ContainsKey).Select(n => stems[n]).ToList();
+        if (upper.Count > 0) { yield return "--upper"; foreach (var p in upper) yield return p; }
+        if (stems.TryGetValue("bass", out var bass)) { yield return "--bass"; yield return bass; }
     }
 }

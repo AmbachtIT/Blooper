@@ -211,6 +211,9 @@ public static class SongAssessor
         // The network is overconfident on its own (0.93 for half-bar downbeats on a
         // bare drum loop), so the score is also bounded by how regular the bars are,
         // and capped at 0.5 when the meter had to be assumed.
+        if (grid.FreeTime)
+            return new ConfidenceScore(0, "no musical pulse found: measures are a fixed 60 BPM placeholder") { Metrics = metrics };
+
         var network = grid.BeatConfidence is { } bb && grid.DownbeatConfidence is { } dd ? (bb + dd) / 2 : 0.75;
         var score = Math.Min(network, grid.BarConsistency);
         var basis = "beat_this probability at the chosen beats/downbeats, bounded by bar regularity";

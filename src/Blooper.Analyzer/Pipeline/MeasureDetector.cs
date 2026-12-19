@@ -21,6 +21,16 @@ public sealed class MeasureDetector
     /// <summary>Path of the cached beat_this output for a sidecar directory.</summary>
     public static string BeatsJsonPath(string sidecarDir) => Path.Combine(sidecarDir, "beats.json");
 
+    /// <summary>The placeholder grid used when no pulse is found (see <see cref="MeasureGrid.FreeTime"/>).</summary>
+    public static string FreeTimeBeatsJsonPath(string sidecarDir) => Path.Combine(sidecarDir, "beats-free.json");
+
+    /// <summary>The beats file the grid was built from: beats.json, or the free-time placeholder.</summary>
+    public static string GridBeatsJsonPath(string sidecarDir, MeasureGrid grid)
+        => grid.FreeTime ? FreeTimeBeatsJsonPath(sidecarDir) : BeatsJsonPath(sidecarDir);
+
+    /// <summary>Fewer beats or downbeats than this means no usable pulse.</summary>
+    internal const int MinBeats = 8;
+
     public async Task<MeasureGrid> DetectAsync(WaveFile mix, string sidecarDir, CancellationToken ct = default)
     {
         var beatsPath = BeatsJsonPath(sidecarDir);
@@ -41,6 +51,22 @@ public sealed class MeasureDetector
 
         static double? Optional(JsonElement root, string name)
             => root.TryGetProperty(name, out var v) && v.ValueKind == JsonValueKind.Number ? v.GetDouble() : null;
+
+        if (beats.Length < MinBeats || downbeats.Length < 2)
+        {
+            _log.Warn($"  no musical pulse found ({beats.Length} beats, {downbeats.Length} downbeats); " +
+                      "using a fixed 60 BPM 4/4 grid as a placeholder (free time).");
+            var (fixedBeats, fixedDownbeats) = FreeTimeBeats(mix.Duration.TotalSeconds);
+            await File.WriteAllTextAsync(FreeTimeBeatsJsonPath(sidecarDir),
+                JsonSerializer.Serialize(new { beats = fixedBeats, downbeats = fixedDownbeats }), ct);
+            return BuildGrid(fixedBeats, fixedDownbeats, mix.Duration.TotalSeconds) with
+            {
+                FreeTime = true,
+                BeatConfidence = 0,
+                DownbeatConfidence = 0,
+            };
+        }
+
         var grid = BuildGrid(beats, downbeats, mix.Duration.TotalSeconds) with
         {
             BeatConfidence = Optional(doc.RootElement, "beat_confidence"),
@@ -57,6 +83,13 @@ public sealed class MeasureDetector
     /// downbeat (a pickup) belong to no measure. The final measure is kept only if it
     /// is complete, i.e. has the song's usual number of beats.
     /// </summary>
+    /// <summary>One beat per second, a downbeat every four.</summary>
+    internal static (double[] Beats, double[] Downbeats) FreeTimeBeats(double durationSeconds)
+    {
+        var beats = Enumerable.Range(0, Math.Max(2, (int)Math.Floor(durationSeconds))).Select(i => (double)i).ToArray();
+        return (beats, beats.Where((_, i) => i % 4 == 0).ToArray());
+    }
+
     internal static MeasureGrid BuildGrid(double[] beats, double[] downbeats, double durationSeconds)
     {
         if (beats.Length < 2)

@@ -20,16 +20,18 @@ public sealed class ToolBootstrap
         "audioread",
         // Lyrics transcription / alignment.
         "openai-whisper",
+        // Melody: a neural pitch tracker (checked against librosa's pYIN).
+        "torchcrepe",
         BeatThisPackage,
     ];
 
     private static readonly string[] RequiredDistributions =
-        ["beat-this", "librosa", "soundfile", "audioread", "openai-whisper", "audio-separator"];
+        ["beat-this", "librosa", "soundfile", "audioread", "openai-whisper", "audio-separator", "torchcrepe"];
 
     private const string ProbeScript = """
         import json, importlib.metadata as md
         out = {}
-        for dist in ["torch", "beat-this", "audio-separator", "librosa", "soundfile", "audioread", "openai-whisper"]:
+        for dist in ["torch", "beat-this", "audio-separator", "librosa", "soundfile", "audioread", "openai-whisper", "torchcrepe"]:
             try: out[dist] = md.version(dist)
             except md.PackageNotFoundError: out[dist] = None
         try:
@@ -60,7 +62,31 @@ public sealed class ToolBootstrap
         if (!venv.Ok) return [ffmpeg, python, venv];
 
         var packages = await EnsurePackagesAsync(ct);
-        return [ffmpeg, python, venv, .. packages];
+        var btc = await EnsureBtcAsync(ct);
+        return [ffmpeg, python, venv, .. packages, btc];
+    }
+
+    /// <summary>BTC chord model (MIT, github.com/jayg996/BTC-ISMIR19), pinned to a known commit.</summary>
+    public const string BtcRepository = "https://github.com/jayg996/BTC-ISMIR19";
+    public const string BtcCommit = "2682317be668032e6e4b269ded36adaa2ad57df0";
+
+    public static string BtcDir => Path.Combine(PythonEnvironment.Root, "vendor", "btc");
+
+    public static bool BtcAvailable => File.Exists(Path.Combine(BtcDir, "test", "btc_model_large_voca.pt"));
+
+    public async Task<ToolReport> EnsureBtcAsync(CancellationToken ct = default)
+    {
+        if (BtcAvailable) return new ToolReport("btc", ToolState.AlreadyInstalled, BtcCommit[..7], BtcDir);
+        _log.Info($"Fetching the BTC chord model into {BtcDir}…");
+        Directory.CreateDirectory(Path.GetDirectoryName(BtcDir)!);
+        if (Directory.Exists(BtcDir)) Directory.Delete(BtcDir, recursive: true);
+        var clone = await TryRunAsync("git", ["clone", "--quiet", BtcRepository, BtcDir], streamOutput: true, ct, _log);
+        var checkout = clone is { Succeeded: true }
+            ? await TryRunAsync("git", ["-C", BtcDir, "checkout", "--quiet", BtcCommit], streamOutput: true, ct, _log)
+            : null;
+        return checkout is { Succeeded: true } && BtcAvailable
+            ? new ToolReport("btc", ToolState.Installed, BtcCommit[..7], BtcDir)
+            : new ToolReport("btc", ToolState.Missing, null, "git clone failed: chords stay major/minor triads (no 7ths or sus).");
     }
 
     public async Task<ToolReport> EnsureFfmpegAsync(CancellationToken ct = default)
