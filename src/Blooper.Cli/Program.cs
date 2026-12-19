@@ -16,6 +16,8 @@ return command switch
     "lyrics" => await RunLyricsAsync(args, log),
     "library" => await RunLibraryAsync(args, log),
     "refresh" or "retab" => await RunRefreshAsync(args, log),
+    "pack" => await RunPackAsync(args, log),
+    "unpack" => await RunUnpackAsync(args, log),
     "help" or "-h" or "--help" => PrintHelp(),
     _ => Unknown(command),
 };
@@ -718,6 +720,80 @@ static void CopyDirectory(string from, string to)
         File.Copy(file, Path.Combine(to, Path.GetRelativePath(from, file)), overwrite: true);
 }
 
+static async Task<int> RunPackAsync(string[] args, IConsoleLogger log)
+{
+    if (args.Length < 2 || !Directory.Exists(args[1]))
+    {
+        log.Error("Usage: blooper pack <song folder | library output folder> [--out <file or folder>] [--only <text>]");
+        return 2;
+    }
+    var input = Path.GetFullPath(args[1]);
+    string? outPath = null;
+    string? only = null;
+    for (var i = 2; i < args.Length; i++)
+    {
+        if (args[i] == "--out" && i + 1 < args.Length) outPath = Path.GetFullPath(args[++i]);
+        else if (args[i] == "--only" && i + 1 < args.Length) only = args[++i];
+    }
+
+    async Task Pack(string songDir, string bundle, string artist, string title, string? file, string? md5)
+    {
+        var info = await SongBundle.PackAsync(songDir, bundle, artist, title, file, md5);
+        var before = Directory.EnumerateFiles(songDir, "*", SearchOption.AllDirectories).Sum(f => new FileInfo(f).Length);
+        log.Info($"  {bundle}: {info.Stems.Count} stems, {new FileInfo(bundle).Length / 1e6:F0} MB (song folder {before / 1e6:F0} MB)");
+    }
+
+    if (File.Exists(Path.Combine(input, SongExporter.AnalysisFile)))
+    {
+        // one song: artist and title from the library catalog above it, else from the folder name
+        CatalogEntry? entry = null;
+        for (var dir = Path.GetDirectoryName(input); dir is not null && entry is null; dir = Path.GetDirectoryName(dir))
+            if (File.Exists(Path.Combine(dir, "catalog.json")))
+                entry = Catalog.Load(dir).Entries.FirstOrDefault(e =>
+                    Path.GetFullPath(Path.Combine(dir, e.OutputFolder)).Equals(input, StringComparison.OrdinalIgnoreCase));
+        var (artist, title) = entry is not null ? (entry.Artist, entry.Title) : SongInfo.FromFileName(Path.GetFileName(input) + ".mp3");
+        var bundle = outPath is null ? input + SongBundle.Extension
+            : Directory.Exists(outPath) ? Path.Combine(outPath, Path.GetFileName(input) + SongBundle.Extension) : outPath;
+        await Pack(input, bundle, artist, title, entry?.FileName, entry?.Md5);
+        return 0;
+    }
+    if (!File.Exists(Path.Combine(input, "catalog.json")) || outPath is null)
+    {
+        log.Error("Give a song folder (with analysis.json), or a library output folder (with catalog.json) and --out <folder>.");
+        return 2;
+    }
+    var count = 0;
+    foreach (var e in Catalog.Load(input).Entries.Where(e => e.Status == "ok"
+                 && (only is null || e.FileName.Contains(only, StringComparison.OrdinalIgnoreCase))))
+    {
+        var songDir = Path.Combine(input, e.OutputFolder);
+        if (!File.Exists(Path.Combine(songDir, SongExporter.AnalysisFile))) continue;
+        var bundle = Path.Combine(outPath, e.OutputFolder + SongBundle.Extension);
+        if (File.Exists(bundle) && File.GetLastWriteTimeUtc(bundle) >= File.GetLastWriteTimeUtc(Path.Combine(songDir, SongExporter.AnalysisFile)))
+            continue; // up to date
+        try { await Pack(songDir, bundle, e.Artist, e.Title, e.FileName, e.Md5); count++; }
+        catch (Exception ex) when (ex is not OperationCanceledException) { log.Warn($"  not packed: {e.FileName}: {ex.Message}"); }
+    }
+    log.Info($"Packed {count} songs into {outPath}.");
+    return 0;
+}
+
+static async Task<int> RunUnpackAsync(string[] args, IConsoleLogger log)
+{
+    if (args.Length < 2 || !File.Exists(args[1]))
+    {
+        log.Error("Usage: blooper unpack <file.bloop> [--out <folder>]");
+        return 2;
+    }
+    var bundle = Path.GetFullPath(args[1]);
+    var outDir = args.Length > 3 && args[2] == "--out" ? Path.GetFullPath(args[3])
+        : Path.Combine(Path.GetDirectoryName(bundle)!, Path.GetFileNameWithoutExtension(bundle));
+    var info = await SongBundle.UnpackAsync(bundle, outDir, log);
+    log.Info($"Unpacked {info.Artist} - {info.Title} into {outDir}: analysis.json, {info.Stems.Count} stems, " +
+             "lyrics.txt, tabs.txt, tabs PDFs, karaoke.mp3.");
+    return 0;
+}
+
 static int PrintHelp()
 {
     Console.WriteLine("""
@@ -759,6 +835,15 @@ static int PrintHelp()
                                                   Rewrite tabs.txt and tabs.pdf of every analyzed song, and
                                                   karaoke.mp3 where missing (--karaoke: all). --library re-reads
                                                   artist and title. Not while a library run uses <out>.
+          blooper pack <song folder> [--out <file>]
+                                                  Bundle a song folder into one .bloop file (ZIP: bundle.json,
+                                                  analysis.json, lossless FLAC stems); default <folder>.bloop.
+          blooper pack <out> --out <dir> [--only <text>]
+                                                  Bundle every analyzed song of a library output folder into
+                                                  a mirrored tree of .bloop files (skips up-to-date bundles).
+          blooper unpack <file.bloop> [--out <dir>]
+                                                  Restore analysis.json and the WAV stems (checked bit for bit)
+                                                  and rebuild lyrics.txt, the tabs and karaoke.mp3.
           blooper lyrics <path> [<file>] [opts]   Add or replace lyrics in an existing analysis (no re-analysis);
                                                   takes the same lyrics options.
           blooper help                            Show this help

@@ -97,3 +97,11 @@ is exhausted: when it exits, check whether new songs appeared in the library (re
 queue with `prioritize-library`) and whether failures can be fixed, then start it again. Report
 progress and anything odd in the results (e.g. many low quality scores for one genre) rather
 than silently continuing.
+
+## Song bundles
+
+`blooper pack <song folder>` writes one `.bloop` file (ZIP: bundle.json, analysis.json, stems as
+lossless FLAC; about a quarter of the folder's size). `blooper pack <out> --out <dir>` bundles the
+whole library output into a mirrored tree, skipping bundles that are up to date. `blooper unpack
+<file.bloop> [--out <dir>]` restores analysis.json and the WAV stems (checked against their
+checksums) and rebuilds lyrics.txt, tabs.txt, the tabs PDFs and karaoke.mp3.

@@ -7,6 +7,8 @@ Blooper (Bram's looper) is an app that will help me play and create music.
 * Chapter: The song will be divided into multiple chapters. Each chapter is a slice of the song with a consistent BPM and sound.
 * Lyrics: Optional. From a user file (`.lrc`, timed per line and optionally per word, or untimed `.txt`; passed with `--lyrics` or found next to the song), or recognized from the vocal stem with Whisper when there is no file. An untimed `.txt` gets its timing from recognition (the user's text is kept). Timed lines are also attached to the chapter they start in.
 
+* Song bundle (`.bloop`): one file per analyzed song, a ZIP with `bundle.json` (format version, artist, title, source file and MD5, analyzer/chord versions, per-stem sample checksums), `analysis.json` and the stems as lossless FLAC. Everything else in a song folder (lyrics.txt, tabs, PDFs, karaoke.mp3) is derived and rebuilt by `blooper unpack`; `blooper pack` makes bundles.
+
 ## Architecture
 * Analyzer: Takes a song as input and breaks it up into chapters and tracks.
 

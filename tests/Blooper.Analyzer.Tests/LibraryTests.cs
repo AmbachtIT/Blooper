@@ -306,3 +306,28 @@ public class RomanNumeralTests
         => Assert.Equal(["i", "VI", "III", "VII6"],
             new[] { "Em", "C", "G", "D/F#" }.Select(c => ChordSheet.Roman(c, new Scale("E", "minor"))).ToArray());
 }
+
+public class SongBundleTests
+{
+    private static BundleInfo Info(params BundleStem[] stems)
+        => new(SongBundle.FormatName, SongBundle.FormatVersion, "A", "T", null, null, "0.8.0", "0.8.0", DateTimeOffset.Now, stems);
+
+    [Fact]
+    public void AcceptsPlainStemEntries()
+        => SongBundle.Validate(Info(new BundleStem("vocals", "stems/vocals.flac", "x"), new BundleStem("drums_hh", "stems/drums_hh.flac", "y")));
+
+    [Theory]
+    [InlineData("..", "stems/...flac")]
+    [InlineData("vocals", "../vocals.flac")]          // a path out of the folder
+    [InlineData("vocals", "stems/other.flac")]        // file does not match the name
+    [InlineData("a/b", "stems/a/b.flac")]
+    public void RejectsOtherEntries(string name, string file)
+        => Assert.Throws<InvalidDataException>(() => SongBundle.Validate(Info(new BundleStem(name, file, "x"))));
+
+    [Fact]
+    public void RejectsOtherFormatsAndNewerVersions()
+    {
+        Assert.Throws<InvalidDataException>(() => SongBundle.Validate(Info() with { Format = "zip" }));
+        Assert.Throws<InvalidDataException>(() => SongBundle.Validate(Info() with { Version = SongBundle.FormatVersion + 1 }));
+    }
+}
