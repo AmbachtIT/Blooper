@@ -87,6 +87,70 @@ public static partial class SongBundle
         }
     }
 
+    /// <summary>The bundle inside a song folder: &lt;artist&gt; - &lt;title&gt;.bloop ("Cranberries - Zombie.bloop").</summary>
+    public static string PathIn(string songDir, string artist, string title)
+        => Path.Combine(Path.GetFullPath(songDir),
+            $"{SongLayout.FolderName(artist, "Unknown artist")} - {SongLayout.FolderName(title, "Untitled")}{Extension}");
+
+    /// <summary>The bundle in a song folder, whatever its name, or null.</summary>
+    public static string? FindIn(string songDir)
+        => Directory.Exists(songDir) ? Directory.GetFiles(songDir, "*" + Extension).FirstOrDefault() : null;
+
+    /// <summary>
+    /// Packs a song folder into its own bundle (<see cref="PathIn"/>) unless that is newer than its
+    /// analysis.json already (or <paramref name="force"/>). Another .bloop there is renamed when it
+    /// is the only one (the folder was moved), else removed (a copy from another folder). True when it packed.
+    /// </summary>
+    public static async Task<bool> EnsureInFolderAsync(string songDir, string artist, string title,
+        string? sourceFile, string? sourceMd5, bool force = false, CancellationToken ct = default)
+    {
+        var bundle = PathIn(songDir, artist, title);
+        var others = Directory.GetFiles(songDir, "*" + Extension)
+            .Where(o => !string.Equals(Path.GetFullPath(o), bundle, StringComparison.OrdinalIgnoreCase)).ToList();
+        // only the name is out of date (the folder moved): rename it, the content still holds
+        if (!force && others.Count == 1 && !File.Exists(bundle)) File.Move(others[0], bundle);
+        else foreach (var other in others) File.Delete(other);
+        var analysis = Path.Combine(songDir, SongExporter.AnalysisFile);
+        if (!force && File.Exists(bundle) && File.GetLastWriteTimeUtc(bundle) >= File.GetLastWriteTimeUtc(analysis)) return false;
+        await PackAsync(songDir, bundle, artist, title, sourceFile, sourceMd5, ct);
+        return true;
+    }
+
+    /// <summary>
+    /// Writes a copy of a bundle to <paramref name="targetPath"/> (which may be the bundle itself)
+    /// with <paramref name="manifest"/> as its analysis.json; everything else is copied as it is.
+    /// </summary>
+    public static async Task SaveAnalysisAsync(string bundlePath, AnalysisManifest manifest, string targetPath, CancellationToken ct = default)
+    {
+        var partial = targetPath + ".partial";
+        using (var source = ZipFile.OpenRead(bundlePath))
+        {
+            ReadInfo(source);
+            await using var stream = File.Create(partial);
+            using var zip = new ZipArchive(stream, ZipArchiveMode.Create);
+            foreach (var entry in source.Entries)
+            {
+                if (entry.FullName == SongExporter.AnalysisFile) continue;
+                var copy = zip.CreateEntry(entry.FullName,
+                    entry.FullName.EndsWith(".flac", StringComparison.Ordinal) ? CompressionLevel.NoCompression : CompressionLevel.Optimal);
+                await using var from = entry.Open();
+                await using var to = copy.Open();
+                await from.CopyToAsync(to, ct);
+            }
+            await using var analysis = zip.CreateEntry(SongExporter.AnalysisFile, CompressionLevel.Optimal).Open();
+            await ManifestWriter.SerializeAsync(manifest, analysis, ct);
+        }
+        File.Move(partial, targetPath, overwrite: true);
+    }
+
+    /// <summary>Reads analysis.json from a bundle.</summary>
+    public static async Task<AnalysisManifest> ReadAnalysisAsync(ZipArchive zip, CancellationToken ct = default)
+    {
+        var entry = zip.GetEntry(SongExporter.AnalysisFile) ?? throw new InvalidDataException("bundle has no analysis.json");
+        await using var stream = entry.Open();
+        return await ManifestWriter.DeserializeAsync(stream, ct);
+    }
+
     /// <summary>Reads bundle.json from a bundle.</summary>
     public static BundleInfo ReadInfo(ZipArchive zip)
     {

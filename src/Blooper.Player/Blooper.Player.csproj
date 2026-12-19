@@ -1,0 +1,23 @@
+<Project Sdk="Microsoft.NET.Sdk">
+
+  <PropertyGroup>
+    <OutputType>WinExe</OutputType>
+    <TargetFramework>net10.0-windows</TargetFramework>
+    <UseWPF>true</UseWPF>
+    <ImplicitUsings>enable</ImplicitUsings>
+    <Nullable>enable</Nullable>
+    <AssemblyName>BlooperPlayer</AssemblyName>
+    <RootNamespace>Blooper.Player</RootNamespace>
+  </PropertyGroup>
+
+  <ItemGroup>
+    <!-- MIT; audio output and Media Foundation decoding (FLAC on Windows 10+) -->
+    <PackageReference Include="NAudio" Version="2.2.1" />
+  </ItemGroup>
+
+  <ItemGroup>
+    <ProjectReference Include="..\Blooper.Core\Blooper.Core.csproj" />
+    <ProjectReference Include="..\Blooper.Analyzer\Blooper.Analyzer.csproj" />
+  </ItemGroup>
+
+</Project>

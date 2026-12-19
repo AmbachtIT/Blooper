@@ -1,0 +1,164 @@
+using Blooper.Player.Song;
+using NAudio.CoreAudioApi;
+using NAudio.Wave;
+
+namespace Blooper.Player.Audio;
+
+public enum LoopMode { Off, Song, Section, Bar }
+
+/// <summary>
+/// Plays a loaded song: the mixer behind a WaveOut device, with play/pause/stop, seeking, the
+/// loop modes and section jumps on the next bar line. Times are in seconds of the song.
+/// </summary>
+public sealed class PlaybackEngine : IDisposable
+{
+    // WASAPI shared mode, event driven: steady at this latency. The WaveOut fallback needs more
+    // (three ~33 ms MME buffers stuttered: short bits repeating).
+    private const int WasapiLatencyMs = 100;
+    private const int WaveOutLatencyMs = 300;
+    private int _latencyMs = WasapiLatencyMs;
+    private readonly LoadedSong _song;
+    private readonly BarTimeline _timeline;
+    private readonly StemMixer _mixer;
+    private IWavePlayer? _output;
+    private LoopMode _loop = LoopMode.Off;
+
+    public PlaybackEngine(LoadedSong song, BarTimeline timeline)
+    {
+        _song = song;
+        _timeline = timeline;
+        _mixer = new StemMixer(song.Stems, song.SampleRate);
+        _mixer.Jumped += () => _pendingLoopUpdate = true;
+    }
+
+    private volatile bool _pendingLoopUpdate;
+
+    public bool IsPlaying => _output?.PlaybackState == PlaybackState.Playing;
+
+    public double Duration => _mixer.Frames / (double)_song.SampleRate;
+
+    /// <summary>What is heard now: the mixer's position less the output latency while playing.</summary>
+    public double Position
+    {
+        get
+        {
+            var frames = _mixer.Position - (IsPlaying ? (long)_song.SampleRate * _latencyMs / 1000 : 0);
+            return Math.Max(0, frames / (double)_song.SampleRate);
+        }
+    }
+
+    public LoopMode Loop
+    {
+        get => _loop;
+        set { _loop = value; UpdateLoop(Position); }
+    }
+
+    /// <summary>The loop region in seconds, or null.</summary>
+    public (double Start, double End)? LoopRegion { get; private set; }
+
+    public void SetGain(string stem, float gain) => _mixer.SetGain(stem, gain);
+
+    public void Play()
+    {
+        _output ??= OpenOutput();
+        if (_mixer.Ended) Seek(0);
+        _output.Play();
+    }
+
+    public void Pause() => _output?.Pause();
+
+    private IWavePlayer OpenOutput()
+    {
+        try
+        {
+            var wasapi = new WasapiOut(AudioClientShareMode.Shared, useEventSync: true, WasapiLatencyMs);
+            wasapi.Init(_mixer);  // resamples when the device runs at another rate
+            _latencyMs = WasapiLatencyMs;
+            return wasapi;
+        }
+        catch (Exception)
+        {
+            var waveOut = new WaveOutEvent { DesiredLatency = WaveOutLatencyMs, NumberOfBuffers = 3 };
+            waveOut.Init(_mixer);
+            _latencyMs = WaveOutLatencyMs;
+            return waveOut;
+        }
+    }
+
+    public void Stop()
+    {
+        _output?.Stop();
+        Seek(0);
+    }
+
+    public void Seek(double seconds)
+    {
+        var playing = IsPlaying;
+        // drop the buffered audio of the old position (also when paused: it would play on resume)
+        if (_output is not null && _output.PlaybackState != PlaybackState.Stopped) _output.Stop();
+        _mixer.Seek((long)(seconds * _song.SampleRate));
+        UpdateLoop(seconds);
+        if (playing) _output!.Play();
+    }
+
+    /// <summary>
+    /// Plays from a section: right away when stopped or paused; while playing, from the next bar
+    /// line, so the music keeps its pulse.
+    /// </summary>
+    public void PlaySection(int section)
+    {
+        var start = _timeline.Sections[section].Start.TotalSeconds;
+        if (!IsPlaying)
+        {
+            Seek(start);
+            Play();
+            return;
+        }
+        var bar = _timeline.BarAt(Position);
+        var at = bar >= 0 ? _timeline.Bars[bar].End : Position;
+        _mixer.ScheduleJump((long)(at * _song.SampleRate), (long)(start * _song.SampleRate));
+    }
+
+    /// <summary>Called by the UI each frame: playback ended, or a jump needs a new loop region.</summary>
+    public void Tick(Action ended)
+    {
+        if (_pendingLoopUpdate)
+        {
+            _pendingLoopUpdate = false;
+            UpdateLoop(_mixer.Position / (double)_song.SampleRate);
+        }
+        if (_mixer.Ended && IsPlaying)
+        {
+            Stop();
+            ended();
+        }
+    }
+
+    private void UpdateLoop(double at)
+    {
+        (double, double)? region = null;
+        switch (_loop)
+        {
+            case LoopMode.Song:
+                region = (0, Duration);
+                break;
+            case LoopMode.Section when _timeline.SectionAt(at) is var s and >= 0:
+                region = (_timeline.Sections[s].Start.TotalSeconds, _timeline.Sections[s].End.TotalSeconds);
+                break;
+            case LoopMode.Bar when _timeline.BarAt(at) is var b and >= 0:
+                region = (_timeline.Bars[b].Start, _timeline.Bars[b].End);
+                break;
+        }
+        LoopRegion = region;
+        if (region is var (start, end))
+            _mixer.SetLoop((long)(start * _song.SampleRate), (long)(end * _song.SampleRate));
+        else
+            _mixer.SetLoop(-1, -1);
+    }
+
+    public void Dispose()
+    {
+        _output?.Dispose();
+        _mixer.Dispose();
+    }
+}

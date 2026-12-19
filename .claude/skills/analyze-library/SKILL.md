@@ -1,16 +1,21 @@
 ---
 name: analyze-library
-description: Run, monitor, resume or stop the long batch analysis of a song library with `blooper library`, which writes per-song folders (analysis.json, stems, karaoke.mp3, lyrics.txt, tabs.txt, tabs.pdf, tabs-in-c.pdf, tabs-roman.pdf) mirroring the library and keeps songs.xlsx up to date. Use when the user asks to analyze their music collection or a folder of songs, or asks about the progress of that run.
+description: Run, monitor, resume or stop the long batch analysis of a song library with `blooper library`, which writes per-song folders (analysis.json, stems, karaoke.mp3, lyrics.txt, tabs.txt, tabs.pdf, tabs-in-c.pdf, tabs-roman.pdf, and everything packed into one <song>.bloop bundle) in an <Artist>\<Title> tree and keeps songs.xlsx up to date. Use when the user asks to analyze their music collection or a folder of songs, or asks about the progress of that run.
 ---
 
 # Analyze a song library
 
 Defaults for this user: library `D:\Data\Songs`, output `D:\Data\Songs-Analyzed`
-(a separate tree mirroring the library: nothing is written inside the library).
+(a separate tree: nothing is written inside the library).
 
 ## What one song produces
 
-`<out>\<same subfolders>\<file name without extension>\`:
+`<out>\<Artist>\<Title>\`: always two levels, whatever the library's own folders look like
+(SongLayout). Names are trimmed and made safe for Windows; spellings of one artist that differ only
+in case, punctuation, spacing or a leading "The" share one folder; a second song with the same
+artist and title gets `<Title> (2)`. Tag typos ("George Micheal") still make a separate folder.
+`blooper reorganize <out> [--dry-run]` moves folders made by older versions into this layout
+(stop the library run first; it writes a `reorganize-<time>.json` journal of the moves).
 
 | File | Contents |
 |---|---|
@@ -22,6 +27,7 @@ Defaults for this user: library `D:\Data\Songs`, output `D:\Data\Songs-Analyzed`
 | `tabs-in-c.pdf` | the same sheet transposed to C major (minor keys: A minor) so it can be played on the white keys; chords, key and melody move by the same interval, at most 6 semitones either way; not written for songs already in C major / A minor |
 | `tabs-roman.pdf` | the same sheet with the chords as Roman numerals in the song's key (C major: C = I, Dm = ii, G7 = V7; minor keys relative to the natural minor: Em C G D in E minor = i VI III VII), slash chords as inversion figures (D/F# in G major = V6); not written when the key is unknown |
 | `karaoke.mp3` | the song without vocals, 320 kbps: the sum of every audible stem except vocals (drum parts are inside `drums`), from the full-resolution stems; as loud as the original unless that would clip (peak at most -1 dBFS) |
+| `<Artist> - <Title>.bloop` | the song bundle: one file (ZIP) with bundle.json, analysis.json and the stems as lossless FLAC, from which `blooper unpack` rebuilds every other file here; about a quarter of the folder's size. Written by the library run for every song; kept up to date by `refresh` when the analysis, artist or title change |
 
 `<out>\songs.xlsx` lists every analyzed song (Artist, Title, Length, Key, Time,
 Number of different stems, Quality score, Complexity, File name, MD5 hash of contents),
@@ -73,7 +79,7 @@ so 6/8 shows as 2/4 or 3/4.
 
 ## Changing the outputs of songs already done
 
-`blooper refresh <out> [--library <dir>] [--karaoke] [--chords] [--only <text>]` (alias `retab`) rewrites tabs.txt, tabs.pdf
+`blooper refresh <out> [--library <dir>] [--karaoke] [--chords] [--melody] [--bundle] [--only <text>]` (alias `retab`) rewrites tabs.txt, tabs.pdf
 and the Key column for every analyzed song from its analysis.json (no re-analysis), and writes
 karaoke.mp3 where it is missing (`--karaoke`: for all songs), from the exported stems with their
 export gain undone. `--library` also re-reads artist and title from the song files. `--chords`
@@ -100,8 +106,11 @@ than silently continuing.
 
 ## Song bundles
 
-`blooper pack <song folder>` writes one `.bloop` file (ZIP: bundle.json, analysis.json, stems as
-lossless FLAC; about a quarter of the folder's size). `blooper pack <out> --out <dir>` bundles the
-whole library output into a mirrored tree, skipping bundles that are up to date. `blooper unpack
+Every song folder gets `<Artist> - <Title>.bloop` (ZIP: bundle.json, analysis.json, stems as lossless
+FLAC; about a quarter of the folder's size). To give the user one file per song, hand them the
+bundles. `blooper pack <out>` bundles songs analyzed before bundles existed (into their folders;
+skips up-to-date bundles; about 8 s per song; can run beside a library run);
+`blooper refresh <out> --bundle` does the same while refreshing. `--out <dir>` on `pack` writes
+a separate tree (same layout) instead, and `blooper pack <song folder>` packs one song. `blooper unpack
 <file.bloop> [--out <dir>]` restores analysis.json and the WAV stems (checked against their
 checksums) and rebuilds lyrics.txt, tabs.txt, the tabs PDFs and karaoke.mp3.

@@ -17,6 +17,7 @@ return command switch
     "library" => await RunLibraryAsync(args, log),
     "refresh" or "retab" => await RunRefreshAsync(args, log),
     "pack" => await RunPackAsync(args, log),
+    "reorganize" => RunReorganize(args, log),
     "unpack" => await RunUnpackAsync(args, log),
     "help" or "-h" or "--help" => PrintHelp(),
     _ => Unknown(command),
@@ -500,8 +501,7 @@ static async Task<int> RunLibraryAsync(string[] args, IConsoleLogger log)
         var n = queue.IndexOf(next);
         var rel = next;
         var source = Path.Combine(library, rel);
-        var outDir = Path.Combine(output, Path.GetDirectoryName(rel) ?? "", Path.GetFileNameWithoutExtension(rel));
-        var outRel = Path.GetRelativePath(output, outDir);
+        var outRel = ""; // <Artist>\<Title>, once the tags are read
         var md5 = Catalog.Md5Of(source);
 
         log.Info("");
@@ -511,11 +511,16 @@ static async Task<int> RunLibraryAsync(string[] args, IConsoleLogger log)
         try
         {
             var (artist, title) = await SongInfo.ReadAsync(source, rel);
+            outRel = SongLayout.SongFolder(artist, title, rel, SongLayout.ArtistFolders(catalog.Entries),
+                folder => Directory.Exists(Path.Combine(output, folder))
+                          || catalog.Entries.Any(e => e.OutputFolder.Equals(folder, StringComparison.OrdinalIgnoreCase)));
+            var outDir = Path.Combine(output, outRel);
             if (catalog.Entries.FirstOrDefault(e => e.Status == "ok" && e.Md5 == md5) is { } twin
                 && Directory.Exists(Path.Combine(output, twin.OutputFolder)))
             {
                 log.Info($"  same content as {twin.FileName}; copying its results.");
                 CopyDirectory(Path.Combine(output, twin.OutputFolder), outDir);
+                await SongBundle.EnsureInFolderAsync(outDir, artist, title, rel, md5, force: true);
                 catalog.Upsert(twin with
                 {
                     FileName = rel, Artist = artist, Title = title, OutputFolder = outRel,
@@ -538,6 +543,8 @@ static async Task<int> RunLibraryAsync(string[] args, IConsoleLogger log)
                     throw new InvalidOperationException(
                         $"source file damaged: decoded {decodedSeconds:F0} s of {claimed:F0} s ({decodeError})");
                 var stems = await new SongExporter(log).ExportAsync(manifest, outDir, artist, title);
+                await SongBundle.EnsureInFolderAsync(outDir, artist, title, rel, md5, force: true);
+                log.Info($"  packed {Path.GetFileName(SongBundle.PathIn(outDir, artist, title))}");
                 catalog.Upsert(new CatalogEntry
                 {
                     FileName = rel,
@@ -592,7 +599,7 @@ static async Task<int> RunRefreshAsync(string[] args, IConsoleLogger log)
 {
     if (args.Length < 2 || !Directory.Exists(args[1]))
     {
-        log.Error("Usage: blooper refresh <library output folder> [--library <dir>] [--karaoke] [--chords] [--melody] [--only <text>]");
+        log.Error("Usage: blooper refresh <library output folder> [--library <dir>] [--karaoke] [--chords] [--melody] [--bundle] [--only <text>]");
         return 2;
     }
     var output = Path.GetFullPath(args[1]);
@@ -601,6 +608,7 @@ static async Task<int> RunRefreshAsync(string[] args, IConsoleLogger log)
     var redoChords = false; // --chords: redo chord recognition from the exported stems
     var addMelody = false;  // --melody: detect the melody from the exported vocal stem where missing
     string? only = null;    // --only <text>: just the songs whose file name contains it
+    var bundles = false;    // --bundle: also write <Artist> - <Title>.bloop where missing (always where it is out of date)
     for (var i = 2; i < args.Length; i++)
     {
         if (args[i] == "--library" && i + 1 < args.Length) library = Path.GetFullPath(args[++i]);
@@ -608,8 +616,10 @@ static async Task<int> RunRefreshAsync(string[] args, IConsoleLogger log)
         else if (args[i] == "--chords") redoChords = true;
         else if (args[i] == "--melody") addMelody = true;
         else if (args[i] == "--only" && i + 1 < args.Length) only = args[++i];
+        else if (args[i] == "--bundle") bundles = true;
     }
     var exporter = new SongExporter(log);
+    var bundleCount = 0;
     var karaokeCount = 0;
     var catalog = Catalog.Load(output);
     var count = 0;
@@ -664,6 +674,11 @@ static async Task<int> RunRefreshAsync(string[] args, IConsoleLogger log)
             if (await exporter.WriteKaraokeAsync(stems, -(manifest.StemExportGainDb ?? 0), karaoke, artist, title)) karaokeCount++;
         }
         var updated = entry with { Key = ChordSheet.KeyName(manifest), Artist = artist, Title = title };
+        // the bundle holds analysis.json, artist and title: renew it when one of those changed
+        var renamed = updated.Artist != entry.Artist || updated.Title != entry.Title;
+        if ((bundles || SongBundle.FindIn(dir) is not null)
+            && await SongBundle.EnsureInFolderAsync(dir, artist, title, entry.FileName, entry.Md5, force: renamed))
+            bundleCount++;
         if (updated != entry) { catalog.Upsert(updated); catalogChanged = true; }
         count++;
         if (count % 25 == 0) log.Info($"  {count} songs refreshed");
@@ -674,7 +689,7 @@ static async Task<int> RunRefreshAsync(string[] args, IConsoleLogger log)
         catalog.SaveJson();
         if (!catalog.TrySaveWorkbook(out var error)) log.Warn($"could not write {Catalog.WorkbookFile}: {error}");
     }
-    log.Info($"Refreshed {count} songs (tabs.txt, tabs.pdf; {karaokeCount} karaoke.mp3 written; chords redone for {chordCount}; melody added to {melodyCount}).");
+    log.Info($"Refreshed {count} songs (tabs.txt, tabs.pdf; {karaokeCount} karaoke.mp3 written; chords redone for {chordCount}; melody added to {melodyCount}; {bundleCount} bundles packed).");
     return 0;
 }
 
@@ -757,9 +772,9 @@ static async Task<int> RunPackAsync(string[] args, IConsoleLogger log)
         await Pack(input, bundle, artist, title, entry?.FileName, entry?.Md5);
         return 0;
     }
-    if (!File.Exists(Path.Combine(input, "catalog.json")) || outPath is null)
+    if (!File.Exists(Path.Combine(input, "catalog.json")))
     {
-        log.Error("Give a song folder (with analysis.json), or a library output folder (with catalog.json) and --out <folder>.");
+        log.Error("Give a song folder (with analysis.json) or a library output folder (with catalog.json).");
         return 2;
     }
     var count = 0;
@@ -768,13 +783,24 @@ static async Task<int> RunPackAsync(string[] args, IConsoleLogger log)
     {
         var songDir = Path.Combine(input, e.OutputFolder);
         if (!File.Exists(Path.Combine(songDir, SongExporter.AnalysisFile))) continue;
-        var bundle = Path.Combine(outPath, e.OutputFolder + SongBundle.Extension);
-        if (File.Exists(bundle) && File.GetLastWriteTimeUtc(bundle) >= File.GetLastWriteTimeUtc(Path.Combine(songDir, SongExporter.AnalysisFile)))
-            continue; // up to date
-        try { await Pack(songDir, bundle, e.Artist, e.Title, e.FileName, e.Md5); count++; }
+        try
+        {
+            if (outPath is null)
+            {
+                // into each song folder, as the library run does
+                if (await SongBundle.EnsureInFolderAsync(songDir, e.Artist, e.Title, e.FileName, e.Md5)) count++;
+                if (count > 0 && count % 25 == 0) log.Info($"  {count} songs packed");
+                continue;
+            }
+            var bundle = Path.Combine(outPath, e.OutputFolder + SongBundle.Extension);
+            if (File.Exists(bundle) && File.GetLastWriteTimeUtc(bundle) >= File.GetLastWriteTimeUtc(Path.Combine(songDir, SongExporter.AnalysisFile)))
+                continue; // up to date
+            await Pack(songDir, bundle, e.Artist, e.Title, e.FileName, e.Md5);
+            count++;
+        }
         catch (Exception ex) when (ex is not OperationCanceledException) { log.Warn($"  not packed: {e.FileName}: {ex.Message}"); }
     }
-    log.Info($"Packed {count} songs into {outPath}.");
+    log.Info($"Packed {count} songs into {outPath ?? "their song folders"}.");
     return 0;
 }
 
@@ -791,6 +817,112 @@ static async Task<int> RunUnpackAsync(string[] args, IConsoleLogger log)
     var info = await SongBundle.UnpackAsync(bundle, outDir, log);
     log.Info($"Unpacked {info.Artist} - {info.Title} into {outDir}: analysis.json, {info.Stems.Count} stems, " +
              "lyrics.txt, tabs.txt, tabs PDFs, karaoke.mp3.");
+    return 0;
+}
+
+static int RunReorganize(string[] args, IConsoleLogger log)
+{
+    if (args.Length < 2 || !File.Exists(Path.Combine(args[1], "catalog.json")))
+    {
+        log.Error("Usage: blooper reorganize <library output folder> [--dry-run]");
+        return 2;
+    }
+    var output = Path.GetFullPath(args[1]);
+    var dryRun = args.Contains("--dry-run");
+    var work = Path.Combine(output, ".work");
+    if (Directory.Exists(work) && Directory.EnumerateDirectories(work).Any())
+    {
+        log.Error($"A library run seems to be busy ({work} is not empty): create {Path.Combine(output, "STOP")} and wait for it to stop.");
+        return 1;
+    }
+    // Literal paths (\\?\): Windows otherwise drops trailing spaces, and old folder names can end in one.
+    // The catalog may have such a name trimmed: find the folder on disk segment by segment.
+    string? OnDisk(string relative)
+    {
+        var path = @"\\?\" + output.TrimEnd('\\');
+        foreach (var segment in relative.Split('\\', '/'))
+        {
+            var exact = path + "\\" + segment;
+            if (Directory.Exists(exact)) { path = exact; continue; }
+            var match = Directory.Exists(path) ? Directory.EnumerateDirectories(path)
+                .FirstOrDefault(d => Path.GetFileName(d).Trim().Equals(segment.Trim(), StringComparison.OrdinalIgnoreCase)) : null;
+            if (match is null) return null;
+            path = match;
+        }
+        return path;
+    }
+    var catalog = Catalog.Load(output);
+    var songs = catalog.Entries
+        .Where(e => e.Status == "ok" && e.OutputFolder.Length > 0 && OnDisk(e.OutputFolder) is not null)
+        .OrderBy(e => e.ProcessedAt).ThenBy(e => e.FileName, StringComparer.OrdinalIgnoreCase).ToList();
+
+    // one folder per artist, named after its most common spelling; then <artist>\<title> per song
+    var artistFolders = songs.GroupBy(e => SongLayout.ArtistKey(e.Artist))
+        .ToDictionary(g => g.Key, g => SongLayout.FolderName(SongLayout.PreferredSpelling(g.Select(e => e.Artist)), "Unknown artist"));
+    var assigned = new HashSet<string>(StringComparer.OrdinalIgnoreCase);
+    var plan = new List<(CatalogEntry Entry, string Old, string New)>();
+    foreach (var e in songs)
+    {
+        var folder = SongLayout.SongFolder(e.Artist, e.Title, e.FileName, artistFolders, assigned.Contains);
+        assigned.Add(folder);
+        plan.Add((e, e.OutputFolder, folder));
+    }
+    var moves = plan.Where(m => !m.Old.Equals(m.New, StringComparison.Ordinal)).ToList();
+    log.Info($"{songs.Count} songs in {artistFolders.Count} artist folders; {moves.Count} song folders move.");
+    foreach (var m in moves.Take(dryRun ? int.MaxValue : 5)) log.Info($"  {m.Old} -> {m.New}");
+    if (dryRun) return 0;
+
+    var journal = Path.Combine(output, $"reorganize-{DateTime.Now:yyyyMMdd-HHmmss}.json");
+    File.WriteAllText(journal, JsonSerializer.Serialize(moves.Select(m => new { m.Entry.FileName, m.Old, m.New }),
+        new JsonSerializerOptions { WriteIndented = true }));
+    var staging = Path.Combine(output, ".reorganize");
+    Directory.CreateDirectory(staging);
+    for (var i = 0; i < moves.Count; i++)
+        Directory.Move(OnDisk(moves[i].Old)!, Path.Combine(staging, i.ToString(CultureInfo.InvariantCulture)));
+    for (var i = 0; i < moves.Count; i++)
+    {
+        var (entry, _, folder) = moves[i];
+        var target = Path.Combine(output, folder);
+        if (Directory.Exists(target) && !Directory.EnumerateFileSystemEntries(target).Any()) Directory.Delete(target);
+        for (var n = 2; Directory.Exists(target); n++)  // a leftover folder with files has the name
+        {
+            folder = $"{moves[i].New} ({n})";
+            target = Path.Combine(output, folder);
+        }
+        Directory.CreateDirectory(Path.GetDirectoryName(target)!);
+        Directory.Move(Path.Combine(staging, i.ToString(CultureInfo.InvariantCulture)), target);
+        catalog.Upsert(entry with { OutputFolder = folder });
+    }
+    catalog.SaveJson();
+    if (!catalog.TrySaveWorkbook(out var error)) log.Warn($"could not write {Catalog.WorkbookFile} ({error}); the next run rewrites it.");
+
+    // bundles carry artist - title in their name: rename those whose folder moved
+    foreach (var e in catalog.Entries.Where(e => e.Status == "ok" && e.OutputFolder.Length > 0))
+    {
+        var dir = Path.Combine(output, e.OutputFolder);
+        if (SongBundle.FindIn(dir) is { } bundle && SongBundle.PathIn(dir, e.Artist, e.Title) is var wanted
+            && !bundle.Equals(wanted, StringComparison.OrdinalIgnoreCase))
+            File.Move(bundle, wanted);
+    }
+
+    // remove empty folders, deepest first (not the output root or .work)
+    var removed = 0;
+    foreach (var dir in Directory.EnumerateDirectories(output, "*", SearchOption.AllDirectories)
+                 .OrderByDescending(d => d.Length).ToList())
+    {
+        if (dir.Equals(work, StringComparison.OrdinalIgnoreCase) || !Directory.Exists(@"\\?\" + dir)) continue;
+        var literal = @"\\?\" + dir;
+        if (!Directory.EnumerateFileSystemEntries(literal).Any()) { Directory.Delete(literal); removed++; }
+    }
+    var songDirs = new HashSet<string>(catalog.Entries.Where(e => e.Status == "ok" && e.OutputFolder.Length > 0)
+        .Select(e => Path.GetFullPath(Path.Combine(output, e.OutputFolder))), StringComparer.OrdinalIgnoreCase);
+    var leftovers = Directory.EnumerateDirectories(output, "*", SearchOption.AllDirectories)
+        .Where(d => !d.StartsWith(work, StringComparison.OrdinalIgnoreCase)
+                    && !songDirs.Any(s => s.StartsWith(d + Path.DirectorySeparatorChar, StringComparison.OrdinalIgnoreCase) || s.Equals(d, StringComparison.OrdinalIgnoreCase))
+                    && !songDirs.Any(s => d.StartsWith(s + Path.DirectorySeparatorChar, StringComparison.OrdinalIgnoreCase)))
+        .ToList();
+    log.Info($"Moved {moves.Count} song folders, removed {removed} empty folders; journal: {journal}");
+    foreach (var d in leftovers) log.Warn($"  not a song folder and not empty, left as it is: {Path.GetRelativePath(output, d)}");
     return 0;
 }
 
@@ -826,8 +958,9 @@ static int PrintHelp()
             --lyrics-language <code>                Language of the lyrics, e.g. en (default: auto-detect).
           blooper library <queue> --library <dir> --out <dir> [--max <n>] [--min-free-gb <n>] [analyze options]
                                                   Analyze the songs listed in <queue> (paths relative to
-                                                  --library, one per line, in order) into a mirrored folder
-                                                  tree under --out, with catalog.json and songs.xlsx.
+                                                  --library, one per line, in order) into <out>\<Artist>\<Title>,
+                                                  with catalog.json and songs.xlsx; each song folder also gets
+                                                  <Artist> - <Title>.bloop (see pack).
                                                   Resumes where it left off; create <out>\STOP to stop.
                                                   Stops when the output drive has less than --min-free-gb
                                                   free (default 100).
@@ -838,9 +971,13 @@ static int PrintHelp()
           blooper pack <song folder> [--out <file>]
                                                   Bundle a song folder into one .bloop file (ZIP: bundle.json,
                                                   analysis.json, lossless FLAC stems); default <folder>.bloop.
-          blooper pack <out> --out <dir> [--only <text>]
-                                                  Bundle every analyzed song of a library output folder into
-                                                  a mirrored tree of .bloop files (skips up-to-date bundles).
+          blooper pack <out> [--out <dir>] [--only <text>]
+                                                  Bundle every analyzed song of a library output folder: into
+                                                  each song folder (<Artist> - <Title>.bloop, as `library` does), or with
+                                                  --out into a separate tree. Skips up-to-date bundles.
+          blooper reorganize <out> [--dry-run]    Move every song folder to <Artist>\<Title> (one folder per
+                                                  artist, spellings merged), rename bundles, remove empty folders.
+                                                  Writes a journal of the moves. Not while a library run is busy.
           blooper unpack <file.bloop> [--out <dir>]
                                                   Restore analysis.json and the WAV stems (checked bit for bit)
                                                   and rebuild lyrics.txt, the tabs and karaoke.mp3.

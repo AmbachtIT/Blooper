@@ -1,3 +1,6 @@
+using Blooper.Analyzer.Pipeline;
+using System.Text.Json;
+using System.IO.Compression;
 using Blooper.Analyzer.Library;
 using Blooper.Core;
 
@@ -329,5 +332,79 @@ public class SongBundleTests
     {
         Assert.Throws<InvalidDataException>(() => SongBundle.Validate(Info() with { Format = "zip" }));
         Assert.Throws<InvalidDataException>(() => SongBundle.Validate(Info() with { Version = SongBundle.FormatVersion + 1 }));
+    }
+
+    [Fact]
+    public async Task SavingKeepsTheStemsAndStoresSectionNames()
+    {
+        var dir = Directory.CreateTempSubdirectory("bloop-test").FullName;
+        try
+        {
+            var source = Path.Combine(dir, "a.bloop");
+            var chapter = new Chapter(0, TimeSpan.Zero, TimeSpan.FromSeconds(8), 120, [], []) { Label = "A" };
+            var manifest = new AnalysisManifest(new Song("song.mp3", TimeSpan.FromSeconds(8), 44100, 2), DateTimeOffset.Now, "x", [chapter]);
+            using (var zip = ZipFile.Open(source, ZipArchiveMode.Create))
+            {
+                await using (var info = zip.CreateEntry(SongBundle.InfoEntry).Open())
+                    await JsonSerializer.SerializeAsync(info, Info(new BundleStem("vocals", "stems/vocals.flac", "x")),
+                        new JsonSerializerOptions { PropertyNamingPolicy = JsonNamingPolicy.CamelCase });
+                await using (var analysis = zip.CreateEntry("analysis.json").Open()) await ManifestWriter.SerializeAsync(manifest, analysis);
+                await using (var stem = zip.CreateEntry("stems/vocals.flac").Open()) stem.Write([1, 2, 3]);
+            }
+
+            var renamed = manifest with { Chapters = [chapter with { Name = "Chorus" }] };
+            var target = Path.Combine(dir, "b.bloop");
+            await SongBundle.SaveAnalysisAsync(source, renamed, target);
+
+            using var saved = ZipFile.OpenRead(target);
+            var loaded = await SongBundle.ReadAnalysisAsync(saved);
+            Assert.Equal("Chorus", loaded.Chapters[0].DisplayName);
+            Assert.Equal("A", loaded.Chapters[0].Label);
+            using var bytes = new MemoryStream();
+            await using (var stem = saved.GetEntry("stems/vocals.flac")!.Open()) await stem.CopyToAsync(bytes);
+            Assert.Equal(new byte[] { 1, 2, 3 }, bytes.ToArray());
+            Assert.False(File.Exists(target + ".partial"));
+        }
+        finally { Directory.Delete(dir, recursive: true); }
+    }
+}
+
+public class SongLayoutTests
+{
+    [Theory]
+    [InlineData("  Zombie  ", "Zombie")]
+    [InlineData("AC/DC", "AC_DC")]
+    [InlineData("What's up?", "What's up_")]
+    [InlineData("Help!.", "Help!")]
+    [InlineData("a   b\tc", "a b c")]
+    [InlineData("CON", "CON_")]
+    [InlineData("   ", "fallback")]
+    [InlineData("???", "fallback")]
+    public void FolderNamesAreSafeAndTrimmed(string name, string expected)
+        => Assert.Equal(expected, SongLayout.FolderName(name, "fallback"));
+
+    [Theory]
+    [InlineData("The Beatles", "Beatles")]
+    [InlineData("Greenday", "Green Day")]
+    [InlineData("2PAC", "2Pac")]
+    [InlineData("Simon & Garfunkel", "Simon and Garfunkel")]
+    public void SpellingsOfOneArtistShareAKey(string a, string b)
+        => Assert.Equal(SongLayout.ArtistKey(a), SongLayout.ArtistKey(b));
+
+    [Fact]
+    public void MostCommonSpellingWins()
+    {
+        Assert.Equal("The Beatles", SongLayout.PreferredSpelling(["Beatles", "The Beatles", "The Beatles"]));
+        Assert.Equal("Duran Duran", SongLayout.PreferredSpelling(["Duran duran", "Duran Duran"]));  // tie: more capitals
+    }
+
+    [Fact]
+    public void SongsGoToArtistThenTitleWithNumbersForDuplicates()
+    {
+        var artists = new Dictionary<string, string> { [SongLayout.ArtistKey("The Beatles")] = "The Beatles" };
+        var taken = new HashSet<string>(StringComparer.OrdinalIgnoreCase) { Path.Combine("The Beatles", "Help!") };
+        Assert.Equal(Path.Combine("The Beatles", "Help! (2)"), SongLayout.SongFolder("Beatles", "Help!", "x.mp3", artists, taken.Contains));
+        Assert.Equal(Path.Combine("Cranberries", "Zombie"), SongLayout.SongFolder(" Cranberries ", "Zombie ", "x.mp3", artists, taken.Contains));
+        Assert.Equal(Path.Combine("Unknown artist", "track01"), SongLayout.SongFolder("", "", "dir/track01.mp3", artists, taken.Contains));
     }
 }

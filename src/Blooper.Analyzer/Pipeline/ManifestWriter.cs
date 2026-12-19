@@ -29,6 +29,15 @@ public sealed class ManifestWriter
         _log.Info($"Wrote manifest: {path}");
     }
 
+    /// <summary>Writes the manifest as JSON to a stream (as <see cref="WriteAsync"/> does to a file).</summary>
+    public static Task SerializeAsync(AnalysisManifest manifest, Stream stream, CancellationToken ct = default)
+        => JsonSerializer.SerializeAsync(stream, manifest, JsonOptions, ct);
+
+    /// <summary>Reads a manifest from a stream.</summary>
+    public static async Task<AnalysisManifest> DeserializeAsync(Stream stream, CancellationToken ct = default)
+        => await JsonSerializer.DeserializeAsync<AnalysisManifest>(stream, JsonOptions, ct)
+           ?? throw new InvalidDataException("analysis deserialized to null");
+
     public static async Task<AnalysisManifest> ReadAsync(string path, CancellationToken ct = default)
     {
         await using var stream = File.OpenRead(path);

@@ -7,10 +7,11 @@ Blooper (Bram's looper) is an app that will help me play and create music.
 * Chapter: The song will be divided into multiple chapters. Each chapter is a slice of the song with a consistent BPM and sound.
 * Lyrics: Optional. From a user file (`.lrc`, timed per line and optionally per word, or untimed `.txt`; passed with `--lyrics` or found next to the song), or recognized from the vocal stem with Whisper when there is no file. An untimed `.txt` gets its timing from recognition (the user's text is kept). Timed lines are also attached to the chapter they start in.
 
-* Song bundle (`.bloop`): one file per analyzed song, a ZIP with `bundle.json` (format version, artist, title, source file and MD5, analyzer/chord versions, per-stem sample checksums), `analysis.json` and the stems as lossless FLAC. Everything else in a song folder (lyrics.txt, tabs, PDFs, karaoke.mp3) is derived and rebuilt by `blooper unpack`; `blooper pack` makes bundles.
+* Song bundle (`.bloop`): one file per analyzed song, a ZIP with `bundle.json` (format version, artist, title, source file and MD5, analyzer/chord versions, per-stem sample checksums), `analysis.json` and the stems as lossless FLAC. Everything else in a song folder (lyrics.txt, tabs, PDFs, karaoke.mp3) is derived and rebuilt by `blooper unpack`. The library run writes its results to `<out>\<Artist>\<Title>\`, with `<Artist> - <Title>.bloop` in every song folder; `blooper pack` makes bundles for existing folders.
 
 ## Architecture
 * Analyzer: Takes a song as input and breaks it up into chapters and tracks.
+* Player (`src/Blooper.Player`, WPF + NAudio): loads a `.bloop` to play along: sections across, layers (lyrics, chords, stems) down, mute per stem and per drum part, loop off/song/section/bar. Section names given there are saved into the bundle's analysis.json (`Chapter.Name`).
 
 ## Analyzer
 * First, separate the whole song into stems once: BS-RoFormer splits vocals from the instrumental, then BS-Roformer SW splits the instrumental into drums, bass, guitar, piano and other (organ lands in other). Stems are float WAV and sum to the mix. MDX23C DrumSep then splits the drum stem into kick, snare, toms, hi-hat, ride and crash; these are extra tracks, `drums` stays complete.

@@ -165,6 +165,13 @@ public static class ChordSheet
     /// third / fifth in the bass, 65 / 43 / 42 for a 7th chord with its third / fifth / seventh
     /// ("D/F#" in G major is "V6"). "N" stays "N"; a label it cannot read stays as it is.
     /// </summary>
+    /// <summary>
+    /// A chord as shown to a player: spelled for the key ("A#" is "Bb" in F major), or as a Roman
+    /// numeral in the key (<paramref name="roman"/>; as the name when the key is unknown).
+    /// </summary>
+    public static string ChordName(string label, Scale? key, bool roman)
+        => roman && key is not null ? Roman(label, key) : Spell(label, NamesFor(key));
+
     private const string BassNoteHint = "; /X = the bass plays X";
 
     internal static string Roman(string label, Scale key)
@@ -252,7 +259,7 @@ public static class ChordSheet
         {
             Add(SheetLineKind.Blank, "");
             Add(SheetLineKind.Section, string.Create(CultureInfo.InvariantCulture,
-                $"[{chapter.Label}] {Time(chapter.Start)}  ({chapter.Measures.Count} bars, {chapter.Bpm:F0} BPM)"));
+                $"[{chapter.DisplayName}] {Time(chapter.Start)}  ({chapter.Measures.Count} bars, {chapter.Bpm:F0} BPM)"));
             foreach (var row in chapter.Measures.Chunk(BarsPerRow))
                 Add(SheetLineKind.Bars, "| " + string.Join(" | ", row.Select(m => BarCell(manifest.Chords(chapter), m).PadRight(8))) + " |");
 
