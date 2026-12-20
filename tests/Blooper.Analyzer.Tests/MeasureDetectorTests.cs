@@ -140,6 +140,49 @@ public class MeasureDetectorTests
     }
 
     [Fact]
+    public void DropsDownbeatsOffTheBarPosition()
+    {
+        // 4/4 at 120 BPM for 32 bars; in bars 10-17 the tracker also marked beats 2 and 4 or 3
+        var beats = Range(0.0, 0.5, 128);
+        var downbeats = Enumerable.Range(0, 32).Select(b => b * 2.0).ToList();
+        for (var bar = 10; bar < 18; bar++) downbeats.Add(bar * 2.0 + (bar % 2 == 0 ? 0.5 : 1.0));
+        downbeats.Add(13 * 2.0 + 1.5);
+
+        var grid = MeasureDetector.BuildGrid(beats, downbeats.Order().ToArray(), durationSeconds: 64);
+
+        Assert.Equal(9, grid.OffPhaseDownbeats);
+        Assert.All(grid.Measures, m => Assert.Equal(4, m.Beats.Count));
+    }
+
+    [Fact]
+    public void KeepsARealShiftOfTheBarStart()
+    {
+        // 12 bars of 4, one bar of 2, 12 bars of 4
+        var beats = Range(0.0, 0.5, 102);
+        var downbeats = Enumerable.Range(0, 12).Select(b => b * 4).Append(48)
+            .Concat(Enumerable.Range(0, 13).Select(b => 50 + b * 4)).Select(i => i * 0.5).ToArray();
+
+        var grid = MeasureDetector.BuildGrid(beats, downbeats, durationSeconds: 52);
+
+        Assert.Equal(0, grid.OffPhaseDownbeats);
+        Assert.Single(grid.Measures, m => m.Beats.Count == 2);
+    }
+
+    [Fact]
+    public void KeepsAStretchInThreeFour()
+    {
+        // 16 bars of 4, 8 bars of 3, 16 bars of 4
+        var downIdx = Enumerable.Range(0, 16).Select(b => b * 4)
+            .Concat(Enumerable.Range(0, 8).Select(b => 64 + b * 3))
+            .Concat(Enumerable.Range(0, 17).Select(b => 88 + b * 4)).ToList();
+
+        var kept = MeasureDetector.DropOffPhaseDownbeats(downIdx, 4, out var dropped);
+
+        Assert.Equal(0, dropped);
+        Assert.Equal(downIdx, kept);
+    }
+
+    [Fact]
     public void LeavesSlowerTempoAlone()
     {
         // a ritardando to 1.5x the period is not missed beats

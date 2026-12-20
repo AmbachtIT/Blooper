@@ -54,6 +54,91 @@ static async Task<int> RunSoundsAsync(string[] args, IConsoleLogger log)
     return 0;
 }
 
+// An analyzed song to analyze again: done (ok) before the cutoff.
+static bool IsToRedo(CatalogEntry entry, DateTimeOffset cutoff) => entry.Status == "ok" && entry.ProcessedAt < cutoff;
+
+// Analyzes a song into its folder of the library output (<out>\<outRel>) and returns its catalog entry.
+// reuseStems: take the stems already exported there instead of separating again (the rest is redone).
+// The folder is only rewritten once the analysis succeeded. Section names given in the player carry
+// over to the new sections that start at the same time.
+static async Task<CatalogEntry> AnalyzeIntoFolderAsync(string source, string rel, string md5, string output, string outRel,
+    string artist, string title, bool reuseStems, IReadOnlyList<string> extra, IConsoleLogger log, Stopwatch watch)
+{
+    var outDir = Path.Combine(output, outRel);
+    var work = Path.Combine(output, ".work", md5);
+    var analysisPath = Path.Combine(outDir, SongExporter.AnalysisFile);
+    var earlier = File.Exists(analysisPath) ? await ManifestWriter.ReadAsync(analysisPath) : null;
+    try
+    {
+        if (reuseStems && earlier is not null)
+        {
+            var decoded = await new Decoder(log).DecodeAsync(source, work);
+            if (!await StemRestorer.RestoreAsync(outDir, earlier, decoded.Decoded,
+                    StemSeparator.CacheDir(Path.Combine(work, "stems-full")), log))
+                log.Info("  no exported stems to reuse; separating again");
+        }
+        var code = await RunAnalyzeAsync(
+            ["analyze", source, "--work-dir", work, "--no-other-splits", "--skip-tool-check", .. extra], log);
+        if (code != 0) throw new InvalidOperationException($"analysis exited with {code}");
+        var manifest = await ManifestWriter.ReadAsync(Path.Combine(work, "manifest.json"));
+        // Damaged files (e.g. zeroed blocks) decode to a fraction of their length, with
+        // decoder errors. Short without errors is a wrong header, not damage.
+        var decodedSeconds = manifest.Source.Duration.TotalSeconds;
+        if (decodedSeconds < 5)
+            throw new InvalidOperationException($"source file too short: decoded {decodedSeconds:F0} s");
+        if (await SongInfo.ContainerSecondsAsync(source) is { } claimed && decodedSeconds < 0.5 * claimed
+            && await SongInfo.DecodeErrorsAsync(source) is { } decodeError)
+            throw new InvalidOperationException(
+                $"source file damaged: decoded {decodedSeconds:F0} s of {claimed:F0} s ({decodeError})");
+        manifest = CarrySectionNames(manifest, earlier, log);
+        var stems = await new SongExporter(log).ExportAsync(manifest, outDir, artist, title);
+        await AddSoundsAsync(outDir, log);
+        await SongBundle.EnsureInFolderAsync(outDir, artist, title, rel, md5, force: true);
+        log.Info($"  packed {Path.GetFileName(SongBundle.PathIn(outDir, artist, title))}");
+        return new CatalogEntry
+        {
+            FileName = rel,
+            Md5 = md5,
+            Status = "ok",
+            Artist = artist,
+            Title = title,
+            LengthSeconds = manifest.Source.Duration.TotalSeconds,
+            Key = ChordSheet.KeyName(manifest),
+            Time = ChordSheet.TimeSignature(manifest),
+            StemCount = stems.Count,
+            Stems = stems,
+            Quality = manifest.Confidence?.Overall,
+            QualityWeakest = manifest.Confidence?.Weakest ?? "",
+            Complexity = manifest.Complexity?.Overall,
+            OutputFolder = outRel,
+            ProcessedAt = DateTimeOffset.UtcNow,
+            ProcessingSeconds = watch.Elapsed.TotalSeconds,
+        };
+    }
+    finally
+    {
+        try { if (Directory.Exists(work)) Directory.Delete(work, recursive: true); }
+        catch (IOException ex) { log.Warn($"  could not delete work folder {work}: {ex.Message}"); }
+    }
+}
+
+// Section names given in the player go to the new section starting within a second of the named one.
+static AnalysisManifest CarrySectionNames(AnalysisManifest manifest, AnalysisManifest? earlier, IConsoleLogger log)
+{
+    var named = earlier?.Chapters.Where(c => !string.IsNullOrWhiteSpace(c.Name)).ToList() ?? [];
+    if (named.Count == 0) return manifest;
+    var kept = 0;
+    var chapters = manifest.Chapters.Select(c =>
+    {
+        var match = named.FirstOrDefault(o => Math.Abs((o.Start - c.Start).TotalSeconds) < 1.0);
+        if (match is null) return c;
+        kept++;
+        return c with { Name = match.Name };
+    }).ToList();
+    log.Info($"  section names kept: {kept} of {named.Count}" + (kept < named.Count ? " (the others' sections moved)" : ""));
+    return manifest with { Chapters = chapters };
+}
+
 // Adds SoundFont suggestions to an exported song folder's analysis.json; a failure only costs the suggestions.
 static async Task AddSoundsAsync(string songDir, IConsoleLogger log)
 {
@@ -485,12 +570,24 @@ static async Task<int> RunLibraryAsync(string[] args, IConsoleLogger log)
     string? library = null, output = null;
     var max = int.MaxValue;
     var minFreeBytes = 100e9;
+    DateTimeOffset? redoBefore = null; // --redo-before <time>: analyze again songs done before then
+    var redoSeparation = false;        // --redo-separation: separate the stems again too, instead of reusing them
     var extra = new List<string>();
     for (var i = 2; i < args.Length; i++)
     {
         if (args[i] == "--library" && i + 1 < args.Length) library = Path.GetFullPath(args[++i]);
         else if (args[i] == "--out" && i + 1 < args.Length) output = Path.GetFullPath(args[++i]);
         else if (args[i] == "--max" && i + 1 < args.Length && int.TryParse(args[++i], out var m)) max = m;
+        else if (args[i] == "--redo-before" && i + 1 < args.Length)
+        {
+            if (!DateTimeOffset.TryParse(args[++i], CultureInfo.InvariantCulture, DateTimeStyles.AssumeLocal, out var t))
+            {
+                log.Error($"--redo-before: not a time: {args[i]}");
+                return 2;
+            }
+            redoBefore = t;
+        }
+        else if (args[i] == "--redo-separation") redoSeparation = true;
         else if (args[i] == "--min-free-gb" && i + 1 < args.Length && double.TryParse(args[++i], NumberStyles.Float, CultureInfo.InvariantCulture, out var gb)) minFreeBytes = gb * 1e9;
         else extra.Add(args[i]); // passed on to analyze
     }
@@ -540,8 +637,9 @@ static async Task<int> RunLibraryAsync(string[] args, IConsoleLogger log)
         foreach (var candidate in queue)
         {
             if (attempted.Contains(candidate)) continue;
-            // Done before (ok, or failed: retry failures with a new run after removing them from catalog.json).
-            if (catalog.Find(candidate) is not null) continue;
+            // Done before (ok, or failed: retry failures with a new run after removing them from catalog.json),
+            // unless it is to be redone.
+            if (catalog.Find(candidate) is { } before && !(redoBefore is { } cutoff && IsToRedo(before, cutoff))) continue;
             var file = new FileInfo(Path.Combine(library, candidate));
             if (!file.Exists) continue;
             // still being copied?
@@ -554,22 +652,28 @@ static async Task<int> RunLibraryAsync(string[] args, IConsoleLogger log)
 
         var n = queue.IndexOf(next);
         var rel = next;
+        var previous = catalog.Find(next); // set when this is a redo
         var source = Path.Combine(library, rel);
         var outRel = ""; // <Artist>\<Title>, once the tags are read
         var md5 = Catalog.Md5Of(source);
 
         log.Info("");
-        log.Info($"===== [{n + 1}/{queue.Count}] {rel}");
+        log.Info($"===== [{n + 1}/{queue.Count}] {rel}" + (previous is null ? "" : " (again)"));
         var watch = Stopwatch.StartNew();
         var work = Path.Combine(output, ".work", md5);
         try
         {
             var (artist, title) = await SongInfo.ReadAsync(source, rel);
-            outRel = SongLayout.SongFolder(artist, title, rel, SongLayout.ArtistFolders(catalog.Entries),
-                folder => Directory.Exists(Path.Combine(output, folder))
-                          || catalog.Entries.Any(e => e.OutputFolder.Equals(folder, StringComparison.OrdinalIgnoreCase)));
+            // A redo keeps its folder (and the section names given in the player).
+            outRel = previous is { OutputFolder.Length: > 0 }
+                ? previous.OutputFolder
+                : SongLayout.SongFolder(artist, title, rel, SongLayout.ArtistFolders(catalog.Entries),
+                    folder => Directory.Exists(Path.Combine(output, folder))
+                              || catalog.Entries.Any(e => e.OutputFolder.Equals(folder, StringComparison.OrdinalIgnoreCase)));
             var outDir = Path.Combine(output, outRel);
-            if (catalog.Entries.FirstOrDefault(e => e.Status == "ok" && e.Md5 == md5) is { } twin
+            if (catalog.Entries.FirstOrDefault(e => e.Status == "ok" && e.Md5 == md5
+                    && !e.FileName.Equals(rel, StringComparison.OrdinalIgnoreCase)
+                    && !(redoBefore is { } cutoff && IsToRedo(e, cutoff))) is { } twin
                 && Directory.Exists(Path.Combine(output, twin.OutputFolder)))
             {
                 log.Info($"  same content as {twin.FileName}; copying its results.");
@@ -583,45 +687,16 @@ static async Task<int> RunLibraryAsync(string[] args, IConsoleLogger log)
             }
             else
             {
-                var code = await RunAnalyzeAsync(
-                    ["analyze", source, "--work-dir", work, "--no-other-splits", "--skip-tool-check", .. extra], log);
-                if (code != 0) throw new InvalidOperationException($"analysis exited with {code}");
-                var manifest = await ManifestWriter.ReadAsync(Path.Combine(work, "manifest.json"));
-                // Damaged files (e.g. zeroed blocks) decode to a fraction of their length, with
-                // decoder errors. Short without errors is a wrong header, not damage.
-                var decodedSeconds = manifest.Source.Duration.TotalSeconds;
-                if (decodedSeconds < 5)
-                    throw new InvalidOperationException($"source file too short: decoded {decodedSeconds:F0} s");
-                if (await SongInfo.ContainerSecondsAsync(source) is { } claimed && decodedSeconds < 0.5 * claimed
-                    && await SongInfo.DecodeErrorsAsync(source) is { } decodeError)
-                    throw new InvalidOperationException(
-                        $"source file damaged: decoded {decodedSeconds:F0} s of {claimed:F0} s ({decodeError})");
-                var stems = await new SongExporter(log).ExportAsync(manifest, outDir, artist, title);
-                await AddSoundsAsync(outDir, log);
-                await SongBundle.EnsureInFolderAsync(outDir, artist, title, rel, md5, force: true);
-                log.Info($"  packed {Path.GetFileName(SongBundle.PathIn(outDir, artist, title))}");
-                catalog.Upsert(new CatalogEntry
-                {
-                    FileName = rel,
-                    Md5 = md5,
-                    Status = "ok",
-                    Artist = artist,
-                    Title = title,
-                    LengthSeconds = manifest.Source.Duration.TotalSeconds,
-                    Key = ChordSheet.KeyName(manifest),
-                    Time = ChordSheet.TimeSignature(manifest),
-                    StemCount = stems.Count,
-                    Stems = stems,
-                    Quality = manifest.Confidence?.Overall,
-                    QualityWeakest = manifest.Confidence?.Weakest ?? "",
-                    Complexity = manifest.Complexity?.Overall,
-                    OutputFolder = outRel,
-                    ProcessedAt = DateTimeOffset.UtcNow,
-                    ProcessingSeconds = watch.Elapsed.TotalSeconds,
-                });
+                catalog.Upsert(await AnalyzeIntoFolderAsync(source, rel, md5, output, outRel, artist, title,
+                    reuseStems: previous is not null && !redoSeparation, extra, log, watch));
             }
             done++;
             log.Info($"  done in {watch.Elapsed:mm\\:ss}");
+        }
+        catch (Exception ex) when (ex is not OperationCanceledException && previous is { Status: "ok" })
+        {
+            // A failed redo keeps the earlier results (the folder is only rewritten once the analysis succeeded).
+            log.Error($"  failed again, keeping the earlier analysis: {ex.Message}");
         }
         catch (Exception ex) when (ex is not OperationCanceledException)
         {
@@ -654,7 +729,7 @@ static async Task<int> RunRefreshAsync(string[] args, IConsoleLogger log)
 {
     if (args.Length < 2 || !Directory.Exists(args[1]))
     {
-        log.Error("Usage: blooper refresh <library output folder> [--library <dir>] [--karaoke] [--chords] [--melody] [--sounds] [--bundle] [--only <text>]");
+        log.Error("Usage: blooper refresh <library output folder> [--library <dir>] [--reanalyze [--before <time>]] [--karaoke] [--chords] [--melody] [--sounds] [--bundle] [--only <text>]");
         return 2;
     }
     var output = Path.GetFullPath(args[1]);
@@ -665,8 +740,21 @@ static async Task<int> RunRefreshAsync(string[] args, IConsoleLogger log)
     string? only = null;    // --only <text>: just the songs whose file name contains it
     var bundles = false;    // --bundle: also write <Artist> - <Title>.bloop where missing (always where it is out of date)
     var addSounds = false;  // --sounds: suggest SoundFont presets per section and stem where missing
+    var reanalyze = false;  // --reanalyze: analyze again from the exported stems (needs --library for the song files)
+    DateTimeOffset? before = null; // --before <time>: only songs analyzed before then
     for (var i = 2; i < args.Length; i++)
     {
+        if (args[i] == "--reanalyze") { reanalyze = true; continue; }
+        if (args[i] == "--before" && i + 1 < args.Length)
+        {
+            if (!DateTimeOffset.TryParse(args[++i], CultureInfo.InvariantCulture, DateTimeStyles.AssumeLocal, out var t))
+            {
+                log.Error($"--before: not a time: {args[i]}");
+                return 2;
+            }
+            before = t;
+            continue;
+        }
         if (args[i] == "--library" && i + 1 < args.Length) library = Path.GetFullPath(args[++i]);
         else if (args[i] == "--karaoke") forceKaraoke = true;
         else if (args[i] == "--chords") redoChords = true;
@@ -675,8 +763,14 @@ static async Task<int> RunRefreshAsync(string[] args, IConsoleLogger log)
         else if (args[i] == "--bundle") bundles = true;
         else if (args[i] == "--sounds") addSounds = true;
     }
+    if (reanalyze && library is null)
+    {
+        log.Error("--reanalyze needs --library <dir>: the song files are decoded again.");
+        return 2;
+    }
     var exporter = new SongExporter(log);
     var bundleCount = 0;
+    var reanalyzed = 0;
     var karaokeCount = 0;
     var catalog = Catalog.Load(output);
     var count = 0;
@@ -684,10 +778,36 @@ static async Task<int> RunRefreshAsync(string[] args, IConsoleLogger log)
     var melodyCount = 0;
     var soundCount = 0;
     var catalogChanged = false;
-    foreach (var entry in catalog.Entries.Where(e => e.Status == "ok"
-                 && (only is null || e.FileName.Contains(only, StringComparison.OrdinalIgnoreCase))).ToList())
+    var stopFile = Path.Combine(output, "STOP");
+    foreach (var listed in catalog.Entries.Where(e => e.Status == "ok"
+                 && (only is null || e.FileName.Contains(only, StringComparison.OrdinalIgnoreCase))
+                 && (before is null || e.ProcessedAt < before)).ToList())
     {
+        var entry = listed;
         var dir = Path.Combine(output, entry.OutputFolder);
+        if (reanalyze)
+        {
+            if (File.Exists(stopFile)) { log.Info($"STOP file found ({stopFile}); stopping."); break; }
+            var source = Path.Combine(library!, entry.FileName);
+            if (!File.Exists(source)) { log.Warn($"  not found, not analyzed again: {source}"); continue; }
+            log.Info($"===== again: {entry.FileName}");
+            var watch = Stopwatch.StartNew();
+            try
+            {
+                var (a, t) = await SongInfo.ReadAsync(source, entry.FileName);
+                entry = await AnalyzeIntoFolderAsync(source, entry.FileName, Catalog.Md5Of(source), output, entry.OutputFolder,
+                    a, t, reuseStems: true, [], log, watch);
+                catalog.Upsert(entry);
+                // saved per song: a long run can be stopped (STOP file) without losing what was done
+                catalog.SaveJson();
+                reanalyzed++;
+                log.Info($"  done in {watch.Elapsed:mm\\:ss}");
+            }
+            catch (Exception e) when (e is not OperationCanceledException)
+            {
+                log.Error($"  failed, keeping the earlier analysis: {e.Message}");
+            }
+        }
         var analysis = Path.Combine(dir, SongExporter.AnalysisFile);
         if (!File.Exists(analysis)) continue;
         var manifest = await ManifestWriter.ReadAsync(analysis);
@@ -760,7 +880,8 @@ static async Task<int> RunRefreshAsync(string[] args, IConsoleLogger log)
         catalog.SaveJson();
         if (!catalog.TrySaveWorkbook(out var error)) log.Warn($"could not write {Catalog.WorkbookFile}: {error}");
     }
-    log.Info($"Refreshed {count} songs (tabs.txt, tabs.pdf; {karaokeCount} karaoke.mp3 written; chords redone for {chordCount}; melody added to {melodyCount}; sounds matched for {soundCount}; {bundleCount} bundles packed).");
+    if (reanalyze && !catalog.TrySaveWorkbook(out var workbookError)) log.Warn($"could not write {Catalog.WorkbookFile}: {workbookError}");
+    log.Info($"Refreshed {count} songs ({reanalyzed} analyzed again; tabs.txt, tabs.pdf; {karaokeCount} karaoke.mp3 written; chords redone for {chordCount}; melody added to {melodyCount}; sounds matched for {soundCount}; {bundleCount} bundles packed).");
     return 0;
 }
 

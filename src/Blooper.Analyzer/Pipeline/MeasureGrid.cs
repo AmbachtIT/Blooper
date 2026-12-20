@@ -23,6 +23,9 @@ public sealed record MeasureGrid(
     /// <summary>Beats removed because the tracker counted one beat twice (closer than 0.4 beat periods).</summary>
     public int MergedBeats { get; init; }
 
+    /// <summary>Downbeats dropped because they fell off where bars start around them.</summary>
+    public int OffPhaseDownbeats { get; init; }
+
     /// <summary>Bars split because they held two or more bars' worth of beats.</summary>
     public int SplitBars { get; init; }
 

@@ -79,6 +79,16 @@ so 6/8 shows as 2/4 or 3/4.
 
 ## Changing the outputs of songs already done
 
+**Analyzing songs again** after an analyzer change: `blooper library <queue> --library <dir> --out <dir> --redo-before <time>`
+re-analyzes, in queue order, every song done (ok) before that time, as part of the batch (so it can run
+alongside new songs; put songs at the top of the queue to have them first). A redo keeps the song's
+folder, reuses the stems exported there (separation, the slowest step, is skipped; `--redo-separation`
+separates again), redoes everything else including sound suggestions and the bundle, and keeps section
+names given in the player where a new section starts within a second of the named one. A redo that fails
+keeps the earlier results. Keep the same `--redo-before` when restarting the batch, or songs are redone twice.
+`blooper refresh <out> --library <dir> --reanalyze [--before <time>] [--only <text>]` does the same outside
+a batch (stop the batch first: both write catalog.json; it honours the STOP file). About 1-3 minutes a song.
+
 `blooper refresh <out> [--library <dir>] [--karaoke] [--chords] [--melody] [--sounds] [--bundle] [--only <text>]` (alias `retab`) rewrites tabs.txt, tabs.pdf
 and the Key column for every analyzed song from its analysis.json (no re-analysis), and writes
 karaoke.mp3 where it is missing (`--karaoke`: for all songs), from the exported stems with their

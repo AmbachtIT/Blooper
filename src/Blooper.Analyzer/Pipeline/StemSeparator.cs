@@ -29,7 +29,13 @@ public sealed class StemSeparator
 
     public static string ResolveModel(string name) => ModelAliases.TryGetValue(name, out var m) ? m : name;
 
-    private static readonly string[] RequiredStems = ["vocals", "drums", "bass", "other"];
+    internal static readonly string[] RequiredStems = ["vocals", "drums", "bass", "other"];
+
+    /// <summary>Where <see cref="SeparateAsync"/> keeps (and looks for) the stems of these models under <paramref name="outputDir"/>.</summary>
+    public static string CacheDir(string outputDir, string vocalModel = DefaultVocalModel, string instrumentModel = DefaultInstrumentModel,
+        string? drumModel = DefaultDrumModel)
+        => Path.Combine(outputDir, $"{ShortName(ResolveModel(vocalModel))}__{ShortName(ResolveModel(instrumentModel))}"
+                                   + (drumModel is null ? "" : $"__{ShortName(ResolveModel(drumModel))}"));
 
     private readonly IConsoleLogger _log;
 

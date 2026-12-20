@@ -72,8 +72,8 @@ public sealed class MeasureDetector
             BeatConfidence = Optional(doc.RootElement, "beat_confidence"),
             DownbeatConfidence = Optional(doc.RootElement, "downbeat_confidence"),
         };
-        if (grid.FilledBeats > 0 || grid.SplitBars > 0 || grid.MergedBeats > 0)
-            _log.Info($"  put back {grid.FilledBeats} missed beats, removed {grid.MergedBeats} doubled beats, split {grid.SplitBars} double-length bars");
+        if (grid.FilledBeats > 0 || grid.SplitBars > 0 || grid.MergedBeats > 0 || grid.OffPhaseDownbeats > 0)
+            _log.Info($"  put back {grid.FilledBeats} missed beats, removed {grid.MergedBeats} doubled beats and {grid.OffPhaseDownbeats} off-beat downbeats, split {grid.SplitBars} double-length bars");
         _log.Info($"  {beats.Length} beats, {downbeats.Length} downbeats, {grid.Measures.Count} measures " +
                   $"of {grid.BeatsPerMeasure} beats, median {grid.Bpm:F2} BPM " +
                   $"(range {grid.Measures.Min(m => m.Bpm):F1}-{grid.Measures.Max(m => m.Bpm):F1})");
@@ -120,6 +120,9 @@ public sealed class MeasureDetector
             beatsPerMeasure = ModeBeatsPerMeasure(downIdx, beats.Length);
             assumedFourFour = true;
         }
+
+        var offPhase = 0;
+        if (beatsPerMeasure >= 3) downIdx = DropOffPhaseDownbeats(downIdx, beatsPerMeasure, out offPhase);
 
         // A bar holding exactly two or more bars' worth of beats is that many bars: the tracker
         // ran at half tempo there (its beats refilled above), so its downbeats came every other bar.
@@ -189,8 +192,70 @@ public sealed class MeasureDetector
             AssumedFourFour = assumedFourFour,
             FilledBeats = filledBeats,
             MergedBeats = mergedBeats,
+            OffPhaseDownbeats = offPhase,
             SplitBars = splitBars,
         };
+    }
+
+    /// <summary>What a change of where bars start costs, in downbeats that must agree with it.</summary>
+    internal const double PhaseSwitchCost = 3;
+
+    /// <summary>
+    /// Drops downbeats that fall off where bars start around them. A bar position is a beat index
+    /// modulo the beats per bar; a Viterbi path through the downbeats keeps one position, scoring
+    /// a point for each downbeat on it and moving to another only when at least
+    /// <see cref="PhaseSwitchCost"/> more downbeats agree (a real shift, like an inserted 2/4 bar
+    /// or a medley's join). A downbeat off the path goes, unless it is in a run of four downbeats
+    /// at a regular spacing of 3 or more beats (a stretch in another meter). beat_this adds
+    /// downbeats on other beats in busy stretches with even beats: Killer / Papa Was a Rolling
+    /// Stone had 119 bars of 1-3 beats, with downbeats on three positions or every 2 beats. The
+    /// bars left holding two or more bars are split afterwards.
+    /// </summary>
+    internal static List<int> DropOffPhaseDownbeats(List<int> downIdx, int beatsPerMeasure, out int dropped)
+    {
+        dropped = 0;
+        var n = downIdx.Count;
+        if (n < 3) return downIdx;
+        var bpm = beatsPerMeasure;
+        var score = new double[n, bpm];
+        var from = new int[n, bpm];
+        for (var p = 0; p < bpm; p++) score[0, p] = downIdx[0] % bpm == p ? 1 : 0;
+        for (var i = 1; i < n; i++)
+            for (var p = 0; p < bpm; p++)
+            {
+                var best = 0;
+                var bestScore = double.MinValue;
+                for (var q = 0; q < bpm; q++)
+                {
+                    var s = score[i - 1, q] - (q == p ? 0 : PhaseSwitchCost);
+                    if (s > bestScore) { bestScore = s; best = q; }
+                }
+                score[i, p] = bestScore + (downIdx[i] % bpm == p ? 1 : 0);
+                from[i, p] = best;
+            }
+        var phase = new int[n];
+        for (var p = 1; p < bpm; p++) if (score[n - 1, p] > score[n - 1, phase[n - 1]]) phase[n - 1] = p;
+        for (var i = n - 1; i > 0; i--) phase[i - 1] = from[i, phase[i]];
+
+        var kept = new List<int>(n);
+        for (var i = 0; i < n; i++)
+        {
+            if (downIdx[i] % bpm == phase[i] || InRegularMeter(downIdx, i)) kept.Add(downIdx[i]);
+            else dropped++;
+        }
+        return kept;
+    }
+
+    /// <summary>Downbeat <paramref name="i"/> is in a run of four downbeats that come every k beats, k at least 3.</summary>
+    private static bool InRegularMeter(List<int> downIdx, int i)
+    {
+        for (var start = Math.Max(0, i - 3); start <= i && start + 3 < downIdx.Count; start++)
+        {
+            var gap = downIdx[start + 1] - downIdx[start];
+            if (gap >= 3 && downIdx[start + 2] - downIdx[start + 1] == gap && downIdx[start + 3] - downIdx[start + 2] == gap)
+                return true;
+        }
+        return false;
     }
 
     /// <summary>Two beats closer than this share of the beat period are one beat counted twice.</summary>
