@@ -37,6 +37,7 @@ public sealed class KeyboardSynth : ISampleProvider, IDisposable
 
     private readonly Synthesizer _synth;
     private readonly ConcurrentQueue<(int Channel, int Command, int Data1, int Data2)> _queue = new();
+    private readonly HashSet<int> _riffKeys = [];
     private readonly Dictionary<int, (int Channel, int Key)> _sounding = [];  // played key -> what it sounds as
     private float[] _left = [], _right = [];
     private WasapiOut? _output;
@@ -104,12 +105,58 @@ public sealed class KeyboardSynth : ISampleProvider, IDisposable
         foreach (var key in keys) _queue.Enqueue((-4, 0x80, key, 0));
     }
 
+    // notes at a set time (a riff played back): queued by the UI, ordered and applied on the audio thread
+    private readonly ConcurrentQueue<(double Seconds, int Generation, int Key, int Velocity)> _timedIn = new();
+    private readonly List<(long Frame, int Generation, int Key, int Velocity)> _timed = [];
+    private long _frame;
+    private int _generation;
+
+    /// <summary>
+    /// Plays notes (start and length in seconds from now, MIDI key as it sounds, no transposing) in
+    /// time, to the frame; replaces what an earlier call was still playing.
+    /// </summary>
+    public void PlayNotes(IEnumerable<(double Start, double Length, int Key, int Velocity)> notes)
+    {
+        var generation = Interlocked.Increment(ref _generation);
+        _queue.Enqueue((-5, 0, 0, 0));  // silence the earlier notes
+        foreach (var (start, length, key, velocity) in notes)
+        {
+            _timedIn.Enqueue((0.03 + start, generation, key, velocity));
+            _timedIn.Enqueue((0.03 + start + Math.Max(length, 0.03) * 0.95, generation, key, 0));
+        }
+    }
+
+    /// <summary>Stops what <see cref="PlayNotes"/> is playing.</summary>
+    public void StopNotes()
+    {
+        Interlocked.Increment(ref _generation);
+        _queue.Enqueue((-5, 0, 0, 0));
+    }
+
     public int Read(float[] buffer, int offset, int count)
     {
         while (_queue.TryDequeue(out var m)) Apply(m);
         var frames = count / 2;
         if (_left.Length < frames) { _left = new float[frames]; _right = new float[frames]; }
-        _synth.Render(_left.AsSpan(0, frames), _right.AsSpan(0, frames));
+        var generation = Volatile.Read(ref _generation);
+        while (_timedIn.TryDequeue(out var t))
+            if (t.Generation == generation) _timed.Add((_frame + (long)(t.Seconds * WaveFormat.SampleRate), t.Generation, t.Key, t.Velocity));
+        _timed.RemoveAll(t => t.Generation != generation);
+        _timed.Sort((a, b) => a.Frame != b.Frame ? a.Frame.CompareTo(b.Frame) : a.Velocity.CompareTo(b.Velocity));  // offs first
+        for (var done = 0; done < frames;)
+        {
+            var chunk = Math.Min(64, frames - done);
+            while (_timed.Count > 0 && _timed[0].Frame < _frame + done + chunk)
+            {
+                var t = _timed[0];
+                _timed.RemoveAt(0);
+                if (t.Velocity > 0) _synth.NoteOn(_channel, t.Key, t.Velocity); else _synth.NoteOff(_channel, t.Key);
+                _riffKeys.Add(t.Key);
+            }
+            _synth.Render(_left.AsSpan(done, chunk), _right.AsSpan(done, chunk));
+            done += chunk;
+        }
+        _frame += frames;
         // MeltySynth plays a GM font about 20 dB below a mastered song: make that up, and round off
         // peaks (tanh) instead of clipping when many keys and the pedal pile up
         var gain = Volume * MakeUpGain;
@@ -149,6 +196,10 @@ public sealed class KeyboardSynth : ISampleProvider, IDisposable
             case -3:
                 _synth.NoteOffAll(immediate: false);
                 _sounding.Clear();
+                break;
+            case -5:  // the notes PlayNotes started
+                foreach (var key in _riffKeys) _synth.NoteOff(_channel, key);
+                _riffKeys.Clear();
                 break;
             default:
                 _synth.ProcessMidiMessage(m.Channel, m.Command, m.Data1, m.Data2);

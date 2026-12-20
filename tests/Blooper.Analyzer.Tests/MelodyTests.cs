@@ -83,3 +83,22 @@ public class MelodyTests
         Assert.Equal(0.75, ChordSheet.InKeyShare(m, new Scale("F", "major")), 6);
     }
 }
+
+public class NoteTranscriberTests
+{
+    [Fact]
+    public void ParsesStemsInOrderWithNotesSorted()
+    {
+        var json = """
+            {"transcriber": "basic-pitch (ICASSP 2022)", "stems": {
+              "other": [{"start": 1.0, "end": 2.0, "midi": 64, "velocity": 0.5}],
+              "bass": [{"start": 0.5, "end": 1.0, "midi": 40, "velocity": 0.9}, {"start": 0.0, "end": 0.5, "midi": 38, "velocity": 0.8}]}}
+            """;
+        var stems = NoteTranscriber.Parse(json);
+        Assert.Equal(["bass", "other"], stems.Select(s => s.Stem).ToArray());
+        Assert.Equal([38, 40], stems[0].Notes.Select(n => n.Midi).ToArray());
+        Assert.Equal(TimeSpan.FromSeconds(1), stems[1].Notes[0].Start);
+        Assert.Equal(0.5, stems[1].Notes[0].Velocity);
+        Assert.Equal("basic-pitch (ICASSP 2022)", stems[0].Transcriber);
+    }
+}

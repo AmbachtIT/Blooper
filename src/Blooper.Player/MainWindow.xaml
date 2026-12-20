@@ -19,9 +19,9 @@
                 </Grid.ColumnDefinitions>
 
                 <Border x:Name="TitleArea" Grid.Column="0" Background="#22252B" CornerRadius="6" Padding="12,4" Margin="0,0,14,0"
-                        AllowDrop="True" ToolTip="Drag a .bloop file here to load it" MaxWidth="460">
+                        AllowDrop="True" ToolTip="Drag a song or a .bloop file here" MaxWidth="460">
                     <StackPanel VerticalAlignment="Center">
-                        <TextBlock x:Name="ArtistText" Text="Drag a .bloop file here" Foreground="{StaticResource Dim}" FontSize="12" TextTrimming="CharacterEllipsis" />
+                        <TextBlock x:Name="ArtistText" Text="Drag a song or a .bloop file here" Foreground="{StaticResource Dim}" FontSize="12" TextTrimming="CharacterEllipsis" />
                         <TextBlock x:Name="TitleText" Text="No song loaded" FontSize="18" FontWeight="SemiBold" TextTrimming="CharacterEllipsis" />
                     </StackPanel>
                 </Border>
@@ -66,10 +66,10 @@
                         <TextBlock x:Name="KeyCaption" Text="Key" Foreground="{StaticResource Dim}" FontSize="11" />
                         <TextBlock x:Name="KeyText" Text="-" FontSize="18" FontWeight="SemiBold" />
                     </StackPanel>
-                    <ToggleButton x:Name="TransposeToggle" Margin="10,0,0,0" Checked="OnTransposeChanged" Unchecked="OnTransposeChanged"
-                                  ToolTip="Play in C: chords shown in C major (A minor for a minor key), and the keyboard is told to sound them in the song's key">
-                        <StackPanel Orientation="Horizontal"><TextBlock Style="{StaticResource Glyph}" Text="&#xE8AB;" Margin="0,0,6,0" /><TextBlock Text="In C" /></StackPanel>
-                    </ToggleButton>
+                    <Button x:Name="TransposeButton" Margin="10,0,0,0" Click="OnTransposeButton"
+                            ToolTip="Transpose: show the chords in another key (-6 to +6 semitones), with the chords you would play there">
+                        <StackPanel Orientation="Horizontal"><TextBlock Style="{StaticResource Glyph}" Text="&#xE8AB;" Margin="0,0,6,0" /><TextBlock x:Name="TransposeText" Text="Transpose" /></StackPanel>
+                    </Button>
                     <Button x:Name="MidiButton" Click="OnMidiButton" Margin="6,0,0,0" ToolTip="Choose a MIDI keyboard to play along with">
                         <StackPanel Orientation="Horizontal">
                             <TextBlock Style="{StaticResource Glyph}" Text="&#xEC4F;" Margin="0,0,6,0" />
@@ -78,6 +78,22 @@
                     </Button>
                 </StackPanel>
             </Grid>
+        </Border>
+
+        <!-- songs being analyzed -->
+        <Border x:Name="AnalysisBar" DockPanel.Dock="Bottom" Background="{StaticResource Panel}" BorderBrush="{StaticResource Line}"
+                BorderThickness="0,1,0,0" Padding="12,6" Visibility="Collapsed">
+            <DockPanel>
+                <Button x:Name="AnalysisCancel" DockPanel.Dock="Right" Content="Cancel" Click="OnCancelAnalysis" Padding="12,3"
+                        ToolTip="Stop analyzing (songs waiting are dropped too)" />
+                <TextBlock x:Name="AnalysisElapsed" DockPanel.Dock="Right" Margin="12,0" VerticalAlignment="Center"
+                           FontFamily="Consolas" Foreground="{StaticResource Dim}" />
+                <ProgressBar DockPanel.Dock="Left" IsIndeterminate="True" Width="80" Height="6" Margin="0,0,12,0" VerticalAlignment="Center" />
+                <StackPanel VerticalAlignment="Center">
+                    <TextBlock x:Name="AnalysisTitle" FontWeight="SemiBold" TextTrimming="CharacterEllipsis" />
+                    <TextBlock x:Name="AnalysisStep" Foreground="{StaticResource Dim}" FontSize="12" TextTrimming="CharacterEllipsis" />
+                </StackPanel>
+            </DockPanel>
         </Border>
 
         <!-- grid: sections across, layers down -->
@@ -112,7 +128,7 @@
 
             <TextBlock x:Name="EmptyHint" Grid.Row="1" Grid.ColumnSpan="2" HorizontalAlignment="Center" VerticalAlignment="Center"
                        Foreground="{StaticResource Dim}" FontSize="16" TextAlignment="Center"
-                       Text="Drag a .bloop song bundle onto the window, or click Load." />
+                       Text="Drag a song (MP3, WAV, FLAC…) or a .bloop bundle onto the window, or click Load.&#10;A song is analyzed first: a few minutes with a GPU." />
         </Grid>
     </DockPanel>
 </Window>

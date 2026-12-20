@@ -24,16 +24,24 @@ public sealed class ToolBootstrap
         "torchcrepe",
         // Sound matching: CLAP audio embeddings (stems vs SoundFont presets).
         "transformers",
+        // Instrument notes: basic-pitch's own dependency (basic-pitch itself goes in without its
+        // dependencies, see BasicPitchPackage).
+        "pretty_midi",
         BeatThisPackage,
     ];
 
+    // basic-pitch (Spotify, Apache-2.0) transcribes instrument notes. Its package requires TensorFlow on
+    // Python 3.11+, which has no wheel for 3.13; its code runs the bundled ONNX model with onnxruntime
+    // (installed with audio-separator[gpu|cpu]), so it is installed without its dependencies.
+    public const string BasicPitchPackage = "basic-pitch==0.4.0";
+
     private static readonly string[] RequiredDistributions =
-        ["beat-this", "librosa", "soundfile", "audioread", "openai-whisper", "audio-separator", "torchcrepe", "transformers"];
+        ["beat-this", "librosa", "soundfile", "audioread", "openai-whisper", "audio-separator", "torchcrepe", "transformers", "pretty_midi", "basic-pitch"];
 
     private const string ProbeScript = """
         import json, importlib.metadata as md
         out = {}
-        for dist in ["torch", "beat-this", "audio-separator", "librosa", "soundfile", "audioread", "openai-whisper", "torchcrepe", "transformers"]:
+        for dist in ["torch", "beat-this", "audio-separator", "librosa", "soundfile", "audioread", "openai-whisper", "torchcrepe", "transformers", "pretty_midi", "basic-pitch"]:
             try: out[dist] = md.version(dist)
             except md.PackageNotFoundError: out[dist] = None
         try:
@@ -55,10 +63,13 @@ public sealed class ToolBootstrap
     public async Task<IReadOnlyList<ToolReport>> EnsureAllAsync(CancellationToken ct = default)
     {
         var ffmpeg = await EnsureFfmpegAsync(ct);
-        var python = await EnsurePythonAsync(ct);
+        // Python is only needed to create Blooper's environment
+        var python = File.Exists(PythonEnvironment.PythonExe)
+            ? new ToolReport("python", ToolState.AlreadyInstalled, null, "Blooper's environment exists; no other Python needed.")
+            : await EnsurePythonAsync(ct);
         if (!python.Ok)
             return [ffmpeg, python,
-                new ToolReport("python env", ToolState.Missing, null, "Requires Python; install Python first.")];
+                new ToolReport("python env", ToolState.Missing, null, "Requires Python, which could not be installed.")];
 
         var venv = await EnsureVenvAsync(ct);
         if (!venv.Ok) return [ffmpeg, python, venv];
@@ -95,13 +106,10 @@ public sealed class ToolBootstrap
         _log.Info($"Fetching the GeneralUser GS SoundFont into {SoundFontDir}…");
         Directory.CreateDirectory(Path.GetDirectoryName(SoundFontDir)!);
         if (Directory.Exists(SoundFontDir)) Directory.Delete(SoundFontDir, recursive: true);
-        var clone = await TryRunAsync("git", ["clone", "--quiet", SoundFontRepository, SoundFontDir], streamOutput: true, ct, _log);
-        var checkout = clone is { Succeeded: true }
-            ? await TryRunAsync("git", ["-C", SoundFontDir, "checkout", "--quiet", SoundFontCommit], streamOutput: true, ct, _log)
-            : null;
-        return checkout is { Succeeded: true } && File.Exists(file)
+        await FetchRepositoryAsync(SoundFontRepository, SoundFontCommit, SoundFontDir, "the GeneralUser GS SoundFont", ct);
+        return File.Exists(file)
             ? new ToolReport("soundfont", ToolState.Installed, "GeneralUser GS 2.0.3", file)
-            : new ToolReport("soundfont", ToolState.Missing, null, "git clone failed: the player has no sounds and no sound suggestions are made.");
+            : new ToolReport("soundfont", ToolState.Missing, null, "download failed: the player has no sounds and no sound suggestions are made.");
     }
 
     /// <summary>BTC chord model (MIT, github.com/jayg996/BTC-ISMIR19), pinned to a known commit.</summary>
@@ -118,54 +126,119 @@ public sealed class ToolBootstrap
         _log.Info($"Fetching the BTC chord model into {BtcDir}…");
         Directory.CreateDirectory(Path.GetDirectoryName(BtcDir)!);
         if (Directory.Exists(BtcDir)) Directory.Delete(BtcDir, recursive: true);
-        var clone = await TryRunAsync("git", ["clone", "--quiet", BtcRepository, BtcDir], streamOutput: true, ct, _log);
-        var checkout = clone is { Succeeded: true }
-            ? await TryRunAsync("git", ["-C", BtcDir, "checkout", "--quiet", BtcCommit], streamOutput: true, ct, _log)
-            : null;
-        return checkout is { Succeeded: true } && BtcAvailable
+        await FetchRepositoryAsync(BtcRepository, BtcCommit, BtcDir, "the BTC chord model", ct);
+        return BtcAvailable
             ? new ToolReport("btc", ToolState.Installed, BtcCommit[..7], BtcDir)
-            : new ToolReport("btc", ToolState.Missing, null, "git clone failed: chords stay major/minor triads (no 7ths or sus).");
+            : new ToolReport("btc", ToolState.Missing, null, "download failed: chords stay major/minor triads (no 7ths or sus).");
     }
 
+    /// <summary>
+    /// A GitHub repository at a pinned commit into <paramref name="dir"/>: with git when it is there,
+    /// else as GitHub's source archive (the same files; neither repository uses git LFS).
+    /// </summary>
+    private async Task FetchRepositoryAsync(string repository, string commit, string dir, string what, CancellationToken ct)
+    {
+        if (!Downloads.IgnoreSystemTools)
+        {
+            var clone = await TryRunAsync("git", ["clone", "--quiet", repository, dir], streamOutput: true, ct, _log);
+            if (clone is { Succeeded: true }
+                && await TryRunAsync("git", ["-C", dir, "checkout", "--quiet", commit], streamOutput: true, ct, _log) is { Succeeded: true })
+                return;
+            if (Directory.Exists(dir)) Directory.Delete(dir, recursive: true);
+        }
+        try
+        {
+            await Downloads.DownloadZipAsync(Downloads.GitHubArchive(repository, commit), dir, what, stripTopFolder: true, _log, ct);
+        }
+        catch (Exception e) when (e is HttpRequestException or IOException or InvalidDataException)
+        {
+            _log.Warn($"Could not download {what}: {e.Message}");
+        }
+    }
+
+    /// <summary>A portable ffmpeg build (BtbN's, from FFmpeg's own sources) for machines without one.</summary>
+    public const string FfmpegDownload = "https://github.com/BtbN/FFmpeg-Builds/releases/download/latest/ffmpeg-master-latest-win64-gpl.zip";
+
+    /// <summary>ffmpeg: the one on PATH, else one downloaded into Blooper's tools folder (no admin, nothing system-wide).</summary>
     public async Task<ToolReport> EnsureFfmpegAsync(CancellationToken ct = default)
     {
         EnvironmentRefresh.RefreshPath();
-        var version = await ProbeFfmpegAsync(ct);
+        var own = Path.Combine(Downloads.FfmpegBinDir, "ffmpeg.exe");
+        var version = await ProbeFfmpegAsync(Downloads.IgnoreSystemTools ? own : "ffmpeg", ct);
         if (version is not null)
-            return new ToolReport("ffmpeg", ToolState.AlreadyInstalled, version, "ffmpeg is on PATH.");
+            return new ToolReport("ffmpeg", ToolState.AlreadyInstalled, version, File.Exists(own) ? own : "ffmpeg is on PATH.");
 
-        _log.Info("ffmpeg not found. Installing via winget…");
-        var install = await TryRunAsync(
-            "winget",
-            ["install", "--id=Gyan.FFmpeg", "-e",
-             "--silent", "--accept-source-agreements", "--accept-package-agreements"],
-            streamOutput: true,
-            ct,
-            _log);
-
-        if (install is null)
-            return new ToolReport("ffmpeg", ToolState.Missing, null,
-                "winget not available. Install ffmpeg manually and ensure it is on PATH.");
-
-        EnvironmentRefresh.RefreshPath();
-        version = await ProbeFfmpegAsync(ct);
-        if (version is not null)
-            return new ToolReport("ffmpeg", ToolState.Installed, version, "ffmpeg installed and on PATH.");
-
-        return new ToolReport("ffmpeg", ToolState.Missing, null,
-            $"winget install completed (exit {install.ExitCode}) but ffmpeg is not callable. Restart your terminal and re-run.");
+        try
+        {
+            await Downloads.DownloadZipAsync(FfmpegDownload, Path.Combine(Downloads.ToolsDir, "ffmpeg"), "ffmpeg", stripTopFolder: true, _log, ct);
+        }
+        catch (Exception e) when (e is HttpRequestException or IOException or InvalidDataException)
+        {
+            return new ToolReport("ffmpeg", ToolState.Missing, null, $"Could not download ffmpeg: {e.Message}");
+        }
+        EnvironmentRefresh.AddBlooperTools();
+        version = await ProbeFfmpegAsync(own, ct);
+        return version is not null
+            ? new ToolReport("ffmpeg", ToolState.Installed, version, own)
+            : new ToolReport("ffmpeg", ToolState.Missing, null, "ffmpeg was downloaded but does not run.");
     }
 
-    /// <summary>The system Python, only used to create Blooper's venv.</summary>
+    /// <summary>uv (Astral, MIT/Apache-2.0): one exe that installs a standalone Python, for machines without one.</summary>
+    public const string UvDownload = "https://github.com/astral-sh/uv/releases/latest/download/uv-x86_64-pc-windows-msvc.zip";
+
+    /// <summary>The Python version installed where there is none (the version Blooper's packages are tested with).</summary>
+    public const string PythonVersion = "3.13";
+
+    /// <summary>The Python that creates Blooper's environment: "python" on PATH, or the full path of one installed with uv.</summary>
+    private string _python = "python";
+
+    /// <summary>
+    /// A Python (3.10-3.13) to create Blooper's environment with: the one on PATH, else a standalone
+    /// Python installed with uv into Blooper's tools folder (no admin, not on PATH, nothing system-wide).
+    /// </summary>
     public async Task<ToolReport> EnsurePythonAsync(CancellationToken ct = default)
     {
-        var version = await ProbePythonAsync(ct);
-        if (version is not null)
+        if (!Downloads.IgnoreSystemTools && await ProbePythonAsync("python", ct) is { } version && IsSupported(version))
+        {
+            _python = "python";
             return new ToolReport("python", ToolState.AlreadyInstalled, version, "python is on PATH.");
+        }
 
-        return new ToolReport("python", ToolState.Missing, null,
-            "Python not found. Install Python 3.10+ (e.g. `winget install --id=Python.Python.3.13`) and re-run.");
+        var pythonDir = Path.Combine(Downloads.ToolsDir, "python");
+        if (FindInstalledPython(pythonDir) is not { } installed)
+        {
+            var uvDir = Path.Combine(Downloads.ToolsDir, "uv");
+            var uv = Path.Combine(uvDir, "uv.exe");
+            try
+            {
+                if (!File.Exists(uv)) await Downloads.DownloadZipAsync(UvDownload, uvDir, "uv (to install Python)", stripTopFolder: true, _log, ct);
+            }
+            catch (Exception e) when (e is HttpRequestException or IOException or InvalidDataException)
+            {
+                return new ToolReport("python", ToolState.Missing, null, $"Could not download uv to install Python: {e.Message}");
+            }
+            _log.Info($"Installing Python {PythonVersion} into {pythonDir}…");
+            var result = await TryRunAsync(uv,
+                ["--cache-dir", Path.Combine(Downloads.ToolsDir, "uv-cache"), "python", "install", PythonVersion, "--install-dir", pythonDir],
+                streamOutput: true, ct, _log);
+            installed = FindInstalledPython(pythonDir);
+            if (installed is null)
+                return new ToolReport("python", ToolState.Missing, null,
+                    $"uv could not install Python{(result is null ? "" : $" (exit {result.ExitCode}): {result.Stderr.Trim()}")}.");
+        }
+        _python = installed;
+        return new ToolReport("python", ToolState.Installed, await ProbePythonAsync(installed, ct), installed);
     }
+
+    private static bool IsSupported(string version)
+        => Version.TryParse(version.Replace("Python", "").Trim().Split(' ', '+')[0], out var v) && v.Major == 3 && v.Minor is >= 10 and <= 13;
+
+    /// <summary>python.exe of a Python uv installed into <paramref name="dir"/> (cpython-3.13.x-windows-x86_64-none\python.exe).</summary>
+    private static string? FindInstalledPython(string dir)
+        => Directory.Exists(dir)
+            ? Directory.GetDirectories(dir, $"cpython-{PythonVersion}*").Order(StringComparer.Ordinal)
+                .Select(d => Path.Combine(d, "python.exe")).LastOrDefault(File.Exists)
+            : null;
 
     public async Task<ToolReport> EnsureVenvAsync(CancellationToken ct = default)
     {
@@ -174,7 +247,7 @@ public sealed class ToolBootstrap
 
         _log.Info($"Creating Blooper's Python environment in {PythonEnvironment.VenvDir}…");
         Directory.CreateDirectory(PythonEnvironment.Root);
-        var create = await TryRunAsync("python", ["-m", "venv", PythonEnvironment.VenvDir], streamOutput: true, ct, _log);
+        var create = await TryRunAsync(_python, ["-m", "venv", PythonEnvironment.VenvDir], streamOutput: true, ct, _log);
         if (create is null || !create.Succeeded || !File.Exists(PythonEnvironment.PythonExe))
             return new ToolReport("python env", ToolState.Missing, null,
                 $"`python -m venv` failed{(create is null ? "" : $" (exit {create.ExitCode})")}.");
@@ -196,6 +269,8 @@ public sealed class ToolBootstrap
             var separatorPackage = hasGpu ? "audio-separator[gpu]" : "audio-separator[cpu]";
             if (!await PipAsync(["install", .. BasePackages, separatorPackage], ct))
                 return [new ToolReport("python packages", ToolState.Missing, null, "pip install failed. See output above.")];
+            if (!await PipAsync(["install", "--no-deps", BasicPitchPackage], ct))
+                _log.Warn("Installing basic-pitch failed: instrument notes are not transcribed.");
             installedSomething = true;
         }
 
@@ -228,7 +303,7 @@ public sealed class ToolBootstrap
             : new ToolReport("torch", ToolState.Missing, null, probe.TorchError ?? "not installed.");
 
         return [torch, Package("beat_this", "beat-this"), Package("audio-separator", "audio-separator"),
-            Package("librosa", "librosa"), Package("whisper", "openai-whisper")];
+            Package("librosa", "librosa"), Package("whisper", "openai-whisper"), Package("basic-pitch", "basic-pitch")];
     }
 
     private sealed record PackageProbe(Dictionary<string, JsonElement> Raw)
@@ -263,17 +338,17 @@ public sealed class ToolBootstrap
         return r is not null && r.Succeeded && r.Stdout.Contains("GPU", StringComparison.OrdinalIgnoreCase);
     }
 
-    private static async Task<string?> ProbeFfmpegAsync(CancellationToken ct)
+    private static async Task<string?> ProbeFfmpegAsync(string ffmpeg, CancellationToken ct)
     {
-        var r = await TryRunAsync("ffmpeg", ["-version"], streamOutput: false, ct);
+        var r = await TryRunAsync(ffmpeg, ["-version"], streamOutput: false, ct);
         if (r is null || !r.Succeeded) return null;
         var firstLine = r.Stdout.Split('\n').FirstOrDefault()?.Trim() ?? "";
         return firstLine.StartsWith("ffmpeg version", StringComparison.OrdinalIgnoreCase) ? firstLine : null;
     }
 
-    private static async Task<string?> ProbePythonAsync(CancellationToken ct)
+    private static async Task<string?> ProbePythonAsync(string python, CancellationToken ct)
     {
-        var r = await TryRunAsync("python", ["--version"], streamOutput: false, ct);
+        var r = await TryRunAsync(python, ["--version"], streamOutput: false, ct);
         if (r is null || !r.Succeeded) return null;
         var combined = (r.Stdout + r.Stderr).Trim();
         return combined.StartsWith("Python ", StringComparison.OrdinalIgnoreCase) ? combined : null;

@@ -123,3 +123,15 @@ Full C# pipeline, tag `v0.8`: Beatles root 0.831, majmin 0.829, majmin_inv 0.800
 sevenths 0.767; Billboard (tag `bb-v0.8`) root 0.719, majmin 0.683, majmin_inv 0.673
 (0.7: 0.705 / 0.670 / 0.664). Zombie: Em C G D, with D/F# in 6 of 17 D bars (the others
 stay plain D: the F# is not clear enough there).
+
+## Slash chords and inversions (0.9)
+
+Labels: a slash is the bass player's note (`D/F#`, from the bass stem), a superscript the chord
+instruments' inversion (`D¹`, from the lowest note of the guitar/piano/other stems).
+`eval_beatles.py` scores the slash note as the bass, and an inversion as the bass only where
+there is no slash (the reference annotates the lowest note that sounds). Bass notes outside the
+chord with the same evidence as chord tones: majmin_inv Beatles 0.798 -> 0.788, Billboard 0.672 ->
+0.660; with 40% of the bass on every beat: unchanged (0.07% of the time; the Beatles reference has
+1.3% outside the chord, 5.7% inversions). Voicing inversions: unchanged, 2 marked in 27 songs; a
+looser test marked mostly an open low E ringing under A chords, which the reference rightly calls
+root position.

@@ -7,7 +7,11 @@ namespace Blooper.Player;
 public sealed class PlayerSettings
 {
     public string? MidiDevice { get; set; }
+    /// <summary>Open songs moved to C major / A minor (the last song was played there).</summary>
     public bool Transpose { get; set; }
+
+    /// <summary>Semitones each song is shown moved by ("Artist - Title"), as last chosen.</summary>
+    public Dictionary<string, int> Transpositions { get; set; } = [];
 
     /// <summary>The keyboard's SoundFont (null: GeneralUser GS from bootstrap or next to the program).</summary>
     public string? SoundFont { get; set; }
@@ -15,6 +19,9 @@ public sealed class PlayerSettings
     public int SoundProgram { get; set; }
     public double SoundVolume { get; set; } = 0.8;
     public bool SoundOff { get; set; }
+
+    /// <summary>Where songs dropped on the player are analyzed into (&lt;Artist&gt;\&lt;Title&gt;, with their .bloop); default Documents\Blooper.</summary>
+    public string? LibraryFolder { get; set; }
 
     private static string FilePath => Path.Combine(
         Environment.GetEnvironmentVariable("BLOOPER_HOME") is { Length: > 0 } home ? home

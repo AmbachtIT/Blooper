@@ -114,10 +114,75 @@ public class SlashChordTests
     [InlineData("D", 0.35, new[] { 2, 2, 6, 6, 0, 0 })]   // root first: plain D
     [InlineData("D", 0.35, new[] { 6, 7, 7, 7, 0, 0 })]   // F# only on one beat of four
     [InlineData("D", 0.25, new[] { 6, 6, 6, 6, 0, 0 })]   // not clearly the strongest note
-    [InlineData("D", 0.35, new[] { 4, 4, 4, 4, 0, 0 })]   // E is not a chord tone of D
     [InlineData("N", 0.5, new[] { 6, 6, 6, 6, 0, 0 })]
     public void NoSlashWithoutClearEvidence(string label, double p, int[] notes)
         => Assert.Null(Note(label, Bass(p, notes)));
+
+    [Fact]
+    public void ANoteOutsideTheChordCountsToo()
+        => Assert.Equal("E", Note("D", Bass(0.55, 4, 4, 4, 4, 0, 0)));
+
+    [Theory]
+    [InlineData("D", 6, "D/F#")]         // the bass player on the 3rd: a slash chord
+    [InlineData("C", 2, "C/D")]          // or outside the chord
+    [InlineData("D\u00B2", 6, "D\u00B2/F#")]
+    [InlineData("D", 2, "D")]            // the root
+    public void TheBassPlayersNoteMakesASlashChord(string chord, int bass, string expected)
+        => Assert.Equal(expected, ChordLabel.WithBass(chord, bass));
+
+    [Theory]
+    [InlineData("D", 6, "D\u00B9")]     // voiced with the 3rd lowest: first inversion
+    [InlineData("C", 7, "C\u00B2")]     // the 5th: second inversion
+    [InlineData("D7", 0, "D7\u00B3")]   // the 7th: third inversion
+    [InlineData("Am", 0, "Am\u00B9")]
+    [InlineData("D/F#", 9, "D\u00B2/F#")]
+    [InlineData("C", 2, "C")]            // not a chord tone: no inversion
+    [InlineData("D", 2, "D")]
+    public void TheVoicingsLowestNoteMakesAnInversion(string chord, int lowest, string expected)
+        => Assert.Equal(expected, ChordLabel.WithInversion(chord, lowest));
+
+    [Theory]
+    [InlineData("C", 4, "C\u00B9")]     // played: E lowest
+    [InlineData("C", 2, "C/D")]          // played: D under C E G
+    public void APlayedLowestNoteIsTheVoicing(string chord, int lowest, string expected)
+        => Assert.Equal(expected, ChordLabel.WithLowestNote(chord, lowest));
+
+    [Fact]
+    public void InversionsComeFromAClearLowestNote()
+    {
+        ChordSpan Span(double s, double e, string l) => new(TimeSpan.FromSeconds(s), TimeSpan.FromSeconds(e), l);
+        var chords = new[] { Span(0, 2, "D"), Span(2, 4, "G"), Span(4, 4.5, "C"), Span(4.5, 7, "D/F#"), Span(7, 9, "Em"), Span(9, 11, "A") };
+        var json = """
+            [{"lowest": 54, "share": 0.6, "below": 0.05},
+             {"lowest": 55, "share": 0.8, "below": 0.0},
+             {"lowest": 52, "share": 0.9, "below": 0.0},
+             {"lowest": 54, "share": 0.7, "below": 0.0},
+             {"lowest": 59, "share": 0.6, "below": 0.3},
+             {"lowest": null, "share": 0, "below": 0}]
+            """;
+        Assert.Equal(["D\u00B9", "G", "C", "D/F#", "Em", "A"], VoicingDetector.Apply(chords, json).Select(c => c.Label).ToArray());
+
+        // a weak E2 under a strong A2: the low string ringing, not a second inversion
+        var spectrum = Enumerable.Repeat(0.0, 61).ToArray();
+        spectrum[40 - 36] = 0.53;
+        spectrum[45 - 36] = 1.0;
+        var ringing = $$"""[{"lowest": 40, "share": 0.53, "below": 0.0, "spectrum": [{{string.Join(",", spectrum.Select(v => v.ToString(System.Globalization.CultureInfo.InvariantCulture)))}}]}]""";
+        Assert.Equal("A", VoicingDetector.Apply([Span(0, 2, "A")], ringing)[0].Label);
+        spectrum[40 - 36] = 0.9;
+        var voiced = $$"""[{"lowest": 40, "share": 0.9, "below": 0.0, "spectrum": [{{string.Join(",", spectrum.Select(v => v.ToString(System.Globalization.CultureInfo.InvariantCulture)))}}]}]""";
+        Assert.Equal("A\u00B2", VoicingDetector.Apply([Span(0, 2, "A")], voiced)[0].Label);
+        // F# under D: first inversion; G on G: root position; C too short; D/F#: the bass's F# again;
+        // Em: something sounds below B; A: no clear note
+    }
+
+    [Fact]
+    public void LabelsParse()
+    {
+        Assert.Equal(new ChordLabel("Dm7", 3, null), ChordLabel.Parse("Dm7\u00B3"));
+        Assert.Equal(new ChordLabel("C", 0, "D"), ChordLabel.Parse("C/D"));
+        Assert.Equal(new ChordLabel("D", 2, "F#"), ChordLabel.Parse("D\u00B2/F#"));
+        Assert.Equal("Dm7\u00B3", ChordLabel.Parse("Dm7\u00B3").ToString());
+    }
 
     [Fact]
     public void OnlyTheChordsBeatsCount()

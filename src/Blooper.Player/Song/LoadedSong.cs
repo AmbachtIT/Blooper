@@ -54,14 +54,14 @@ public sealed class LoadedSong
         {
             ct.ThrowIfCancellationRequested();
             progress?.Report($"Loading {stem.Name}…");
-            var wav = Path.Combine(CacheDir, stem.PcmMd5 + ".wav");
+            var wav = Path.Combine(CacheDir, stem.AudioKey + ".wav");
             if (!File.Exists(wav))
             {
                 var entry = zip.GetEntry(stem.File) ?? throw new InvalidDataException($"bundle lacks {stem.File}");
-                var flac = Path.Combine(CacheDir, $"{stem.PcmMd5}-{Guid.NewGuid():N}.flac");
-                entry.ExtractToFile(flac, overwrite: true);
-                try { await Task.Run(() => Decode(flac, wav), ct); }
-                finally { File.Delete(flac); }
+                var packed = Path.Combine(CacheDir, $"{stem.AudioKey}-{Guid.NewGuid():N}{Path.GetExtension(stem.File)}");
+                entry.ExtractToFile(packed, overwrite: true);
+                try { await Task.Run(() => { if (stem.Lossy) DecodeOpus(packed, wav); else Decode(packed, wav); }, ct); }
+                finally { File.Delete(packed); }
             }
             stems.Add(await Task.Run(() => Measure(stem.Name, wav), ct));
         }
@@ -74,6 +74,47 @@ public sealed class LoadedSong
         using (var reader = new MediaFoundationReader(flac))
             WaveFileWriter.CreateWaveFile(partial, new SampleToWaveProvider16(reader.ToSampleProvider()));
         File.Move(partial, wav, overwrite: true);
+    }
+
+    /// <summary>
+    /// An Ogg Opus stem to 16-bit WAV at 48 kHz (Opus's own rate; all stems of a bundle share it),
+    /// with Concentus (C#: Windows has no Opus decoder it can be relied on to have). The first
+    /// pre-skip samples are the encoder's delay and are dropped, as the Opus spec says.
+    /// </summary>
+    internal static void DecodeOpus(string opus, string wav)
+    {
+        var (channels, preSkip) = OpusHead(opus);
+        var partial = wav + ".partial";
+        using (var input = File.OpenRead(opus))
+        using (var writer = new WaveFileWriter(partial, new WaveFormat(48000, 16, channels)))
+        {
+            var decoder = Concentus.OpusCodecFactory.CreateDecoder(48000, channels);
+            var ogg = new Concentus.Oggfile.OpusOggReadStream(decoder, input);
+            var skip = preSkip * channels;
+            var bytes = new byte[0];
+            while (ogg.HasNextPacket)
+            {
+                var samples = ogg.DecodeNextPacket();
+                if (samples is null || samples.Length <= skip) { skip -= samples?.Length ?? 0; continue; }
+                var count = samples.Length - skip;
+                if (bytes.Length < count * 2) bytes = new byte[count * 2];
+                Buffer.BlockCopy(samples, skip * 2, bytes, 0, count * 2);
+                writer.Write(bytes, 0, count * 2);
+                skip = 0;
+            }
+        }
+        File.Move(partial, wav, overwrite: true);
+    }
+
+    /// <summary>Channel count and pre-skip from an Ogg Opus file's OpusHead packet.</summary>
+    private static (int Channels, int PreSkip) OpusHead(string opus)
+    {
+        var head = new byte[512];
+        int n;
+        using (var f = File.OpenRead(opus)) n = f.Read(head, 0, head.Length);
+        var at = head.AsSpan(0, n).IndexOf("OpusHead"u8);
+        if (at < 0 || at + 12 > n) throw new InvalidDataException($"not an Ogg Opus file: {opus}");
+        return (head[at + 9], head[at + 10] | head[at + 11] << 8);
     }
 
     private static StemAudio Measure(string name, string wav)

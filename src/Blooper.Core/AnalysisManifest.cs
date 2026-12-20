@@ -6,7 +6,7 @@ public sealed record AnalysisManifest(
     string AnalyzerVersion,
     IReadOnlyList<Chapter> Chapters)
 {
-    public const string CurrentVersion = "0.8.0";
+    public const string CurrentVersion = "0.9.0";
     public IReadOnlyList<ScaleCandidate> Scales { get; init; } = [];
 
     /// <summary>Deviation of the song's tuning from A4 = 440 Hz, in cents.</summary>
@@ -33,6 +33,9 @@ public sealed record AnalysisManifest(
 
     /// <summary>The sung melody, where it could be detected with confidence; null without vocals.</summary>
     public Melody? Melody { get; init; }
+
+    /// <summary>The notes of the instrument stems (bass, guitar, piano, other), transcribed; empty when not done.</summary>
+    public IReadOnlyList<StemNotes> InstrumentNotes { get; init; } = [];
 
     /// <summary>Gain applied to every exported stem file to avoid clipping (0 = none; null = not exported).</summary>
     public double? StemExportGainDb { get; init; }

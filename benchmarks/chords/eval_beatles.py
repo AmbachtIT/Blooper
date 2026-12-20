@@ -78,19 +78,28 @@ def pitch(name: str) -> int:
     return p % 12
 
 
+# Blooper chord suffix -> chord tones above the root, lowest first (an inversion mark n puts the n-th in the bass)
+TONES = {"": [4, 7], "m": [3, 7], "7": [4, 7, 10], "maj7": [4, 7, 11], "m7": [3, 7, 10],
+         "sus4": [5, 7], "sus2": [2, 7], "dim": [3, 6], "aug": [4, 8], "5": [7]}
+INVERSION_MARKS = "\u00b9\u00b2\u00b3"
+
+
 def to_harte(label: str) -> str:
-    """"Am" -> "A:min", "C/E" -> "C:maj/3", "F#7" -> "F#:7", "N" -> "N"."""
+    """"Am" -> "A:min", "D/F#" -> "D:maj/3", "C\u00b9" (voiced with the 3rd lowest, no bass note) -> "C:maj/3", "N" -> "N"."""
     if label in ("N", "-", ""):
         return "N"
-    m = re.fullmatch(r"([A-G][#b]?)([^/]*)(?:/([A-G][#b]?))?", label)
+    m = re.fullmatch(r"([A-G][#b]?)([^/\u00b9\u00b2\u00b3]*)([\u00b9\u00b2\u00b3])?(?:/([A-G][#b]?))?", label)
     if not m or m.group(2) not in QUALITIES:
         raise ValueError(f"unknown chord label {label!r}")
-    root, quality, bass = m.groups()
+    root, quality, mark, bass = m.groups()
     harte = f"{root}:{QUALITIES[quality]}"
-    if bass:
+    interval = 0
+    if bass:  # the bass player's note is the lowest that sounds
         interval = (pitch(bass) - pitch(root)) % 12
-        if interval:
-            harte += "/" + INTERVALS[interval]
+    elif mark and quality in TONES and INVERSION_MARKS.index(mark) < len(TONES[quality]):
+        interval = TONES[quality][INVERSION_MARKS.index(mark)]
+    if interval:
+        harte += "/" + INTERVALS[interval]
     return harte
 
 

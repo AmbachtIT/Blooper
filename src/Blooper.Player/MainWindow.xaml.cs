@@ -9,7 +9,9 @@ using System.Windows.Media;
 using Rectangle = System.Windows.Shapes.Rectangle;
 using Path = System.IO.Path;
 using Blooper.Analyzer.Library;
+using Blooper.Core;
 using System.Diagnostics;
+using Blooper.Player.Analysis;
 using Blooper.Player.Audio;
 using Blooper.Player.Midi;
 using Blooper.Player.Song;
@@ -86,7 +88,7 @@ public partial class MainWindow : Window
         {
             var start = span.Start.TotalSeconds;
             if (start < from || start > to || span.Label == "N") continue;
-            var label = span.Label.Split('/')[0];
+            var label = ChordLabel.Parse(span.Label).Chord;
             var n = label.Length > 1 && label[1] == '#' ? 2 : 1;
             var root = Array.IndexOf(names, label[..n]);
             var minor = label[n..].StartsWith('m') && !label[n..].StartsWith("maj");
@@ -109,7 +111,6 @@ public partial class MainWindow : Window
         _overlay.Children.Add(_playhead);
         GridArea.SizeChanged += (_, _) => UpdateScrollBar();
         CompositionTarget.Rendering += OnFrame;
-        TransposeToggle.IsChecked = _settings.Transpose;
         if (!NoMidi && _settings.MidiDevice is { } device && MidiConnection.InputNames().Contains(device))
             Loaded += (_, _) => ConnectMidi(device, quiet: true);
     }
@@ -165,8 +166,13 @@ public partial class MainWindow : Window
 
     private async void OnLoad(object sender, RoutedEventArgs e)
     {
-        var dialog = new OpenFileDialog { Filter = "Blooper song (*.bloop)|*.bloop", Title = "Load a song" };
-        if (dialog.ShowDialog(this) == true) await LoadAsync(dialog.FileName);
+        var audio = string.Join(";", AnalyzerRun.AudioExtensions.Select(x => "*" + x));
+        var dialog = new OpenFileDialog
+        {
+            Filter = $"Songs and Blooper bundles|*.bloop;{audio}|Blooper song (*.bloop)|*.bloop|Songs to analyze|{audio}",
+            Title = "Load a song",
+        };
+        if (dialog.ShowDialog(this) == true) await OpenAsync(dialog.FileName);
     }
 
     private async void OnSave(object sender, RoutedEventArgs e)
@@ -209,7 +215,10 @@ public partial class MainWindow : Window
 
     private void OnClosing(object? sender, CancelEventArgs e)
     {
+        if (_analysisCancel is not null && MessageBox.Show(this, "A song is still being analyzed. Stop it and close?", "Blooper Player",
+                MessageBoxButton.YesNo, MessageBoxImage.Question) != MessageBoxResult.Yes) { e.Cancel = true; return; }
         if (!ConfirmDiscard()) { e.Cancel = true; return; }
+        _analysisCancel?.Cancel();
         _engine?.Dispose();
         _midi?.Dispose();
         _synth?.Dispose();
@@ -217,54 +226,150 @@ public partial class MainWindow : Window
 
     // ------------------------------------------------------------------ transposing
 
-    /// <summary>Turns "In C" on or off without remembering it (screenshots).</summary>
+    /// <summary>Moves the chords to C major / A minor, or back, without remembering it (screenshots).</summary>
     public void SetTranspose(bool on)
     {
-        TransposeToggle.Checked -= OnTransposeChanged;
-        TransposeToggle.Unchecked -= OnTransposeChanged;
-        TransposeToggle.IsChecked = on;
-        TransposeToggle.Checked += OnTransposeChanged;
-        TransposeToggle.Unchecked += OnTransposeChanged;
-        ApplyTranspose();
+        if (_song is null) { _forcedShift = on ? int.MaxValue : 0; return; }
+        _forcedShift = null;
+        ApplyTranspose(on ? ChordSheet.WhiteKeyShift(_song.Manifest) : 0);
     }
 
-    private void OnTransposeChanged(object sender, RoutedEventArgs e)
+    private int? _forcedShift;  // set before a song is loaded: int.MaxValue = to the white keys
+
+    private string SongKey => $"{_song!.Info.Artist} - {_song.Info.Title}";
+
+    /// <summary>The shift a song opens with: as last chosen for it, else on the white keys if the last song was played there.</summary>
+    private int InitialShift()
     {
-        _settings.Transpose = TransposeToggle.IsChecked == true;
+        var white = ChordSheet.WhiteKeyShift(_song!.Manifest);
+        if (_forcedShift is { } forced) return forced == int.MaxValue ? white : forced;
+        if (_settings.Transpositions.TryGetValue(SongKey, out var shift)) return Math.Clamp(shift, -6, 6);
+        return _settings.Transpose ? white : 0;
+    }
+
+    private void ChooseShift(int shift)
+    {
+        if (_song is null) return;
+        if (shift == 0) _settings.Transpositions.Remove(SongKey); else _settings.Transpositions[SongKey] = shift;
+        var white = ChordSheet.WhiteKeyShift(_song.Manifest);
+        _settings.Transpose = shift != 0 && shift == white;
         _settings.Save();
-        ApplyTranspose();
+        ApplyTranspose(shift);
     }
 
     /// <summary>
-    /// Shows the chords in C major / A minor (as tabs-in-c.pdf) or as they are, and shifts what the
-    /// keyboard sounds (through the player's SoundFont) that many semitones the other way, so
-    /// playing C (Am) sounds the song's key. The song's audio itself is not changed.
+    /// Shows the chords moved by some semitones (-6..+6; as tabs-in-c.pdf for C major / A minor)
+    /// and shifts what the keyboard sounds (through the player's SoundFont) that many semitones the
+    /// other way, so playing the shown chords sounds the song's key. The song's audio is not changed.
     /// </summary>
-    private void ApplyTranspose()
+    private void ApplyTranspose(int? shift = null)
     {
         if (_context is null || _song is null) return;
+        _shift = Math.Clamp(shift ?? InitialShift(), -6, 6);
         var original = ChordSheet.KeyName(_song.Manifest);
-        if (TransposeToggle.IsChecked == true && ChordSheet.TransposeToWhiteKeys(_song.Manifest) is var (moved, shift))
-        {
-            _context.View = moved;
-            _shift = shift;
-            KeyCaption.Text = $"Key · in C, from {original}";
-        }
-        else
-        {
-            _context.View = _song.Manifest;
-            _shift = 0;
-            KeyCaption.Text = TransposeToggle.IsChecked == true && original.Length > 0 ? "Key · already on the white keys" : "Key";
-        }
-        KeyText.Text = ChordSheet.KeyName(_context.View) is { Length: > 0 } key ? key : "?";
-        TransposeToggle.ToolTip = _shift == 0
-            ? "Play in C: chords shown in C major (A minor for a minor key), and the keyboard sounds them in the song's key"
-            : $"Chords shown {Math.Abs(_shift)} semitone{(Math.Abs(_shift) == 1 ? "" : "s")} {(_shift > 0 ? "up" : "down")}; the keyboard sounds {Math.Abs(_shift)} {(_shift > 0 ? "down" : "up")}";
+        _context.View = _shift == 0 ? _song.Manifest : ChordSheet.Transpose(_song.Manifest, _shift);
+        var key = ChordSheet.KeyName(_context.View);
+        KeyText.Text = key.Length > 0 ? key : "?";
+        KeyCaption.Text = _shift == 0 ? "Key" : $"Key · {Signed(_shift)} from {original}";
+        TransposeText.Text = _shift == 0 ? "Transpose" : Signed(_shift);
+        TransposeButton.ToolTip = _shift == 0
+            ? "Transpose: show the chords in another key (-6 to +6 semitones), with the chords you would play there"
+            : $"Chords shown {Math.Abs(_shift)} semitone{(Math.Abs(_shift) == 1 ? "" : "s")} {(_shift > 0 ? "up" : "down")}, in {key}; "
+              + $"the keyboard sounds {Math.Abs(_shift)} {(_shift > 0 ? "down" : "up")}, in the song's key. Click to choose another key.";
         _context.Played.Clear();  // judged in the other frame
         _open = null;
         if (_synth is not null) _synth.Transpose = -_shift;
         UpdateMidiStatus(null);
         InvalidateLanes();
+    }
+
+    private static string Signed(int shift) => shift == 0 ? "0" : shift > 0 ? $"+{shift}" : $"\u2212{-shift}";
+
+    private void OnTransposeButton(object sender, RoutedEventArgs e)
+    {
+        if (_song is null) return;
+        var popup = new Popup
+        {
+            PlacementTarget = TransposeButton, Placement = PlacementMode.Bottom, StaysOpen = false,
+            AllowsTransparency = true, PopupAnimation = PopupAnimation.Fade,
+        };
+        popup.Child = TransposePanel(shift => { popup.IsOpen = false; ChooseShift(shift); });
+        popup.Child.Measure(new Size(double.PositiveInfinity, double.PositiveInfinity));
+        // right edge under the button's right edge, so it stays on screen
+        popup.HorizontalOffset = TransposeButton.ActualWidth - popup.Child.DesiredSize.Width;
+        popup.IsOpen = true;
+    }
+
+    /// <summary>
+    /// The transpose selector: a column per shift from -6 to +6 semitones, headed by the key the song
+    /// is in there, listing the song's most played chords (longest first, at most 10) as played in
+    /// that key. The current column is marked, and so is the one on the white keys (C major / A minor).
+    /// </summary>
+    public FrameworkElement TransposePanel(Action<int> choose)
+    {
+        var manifest = _song!.Manifest;
+        var chords = ChordSheet.MostPlayedChords(manifest);
+        var white = ChordSheet.WhiteKeyShift(manifest);
+        var text = (Brush)FindResource("Text");
+        var dim = (Brush)FindResource("Dim");
+        var accent = (Brush)FindResource("Accent");
+        var grid = new Grid { Margin = new Thickness(8) };
+        for (var shift = -6; shift <= 6; shift++)
+        {
+            grid.ColumnDefinitions.Add(new ColumnDefinition { Width = new GridLength(1, GridUnitType.Star) });
+            var moved = shift == 0 ? manifest : ChordSheet.Transpose(manifest, shift);
+            var key = moved.Scales.FirstOrDefault()?.Scale;
+            var current = shift == _shift;
+            var column = new StackPanel { Margin = new Thickness(6, 6, 6, 8) };
+            column.Children.Add(new TextBlock
+            {
+                Text = shift == 0 ? "as is" : Signed(shift), FontSize = 11, HorizontalAlignment = HorizontalAlignment.Center,
+                Foreground = current ? Brushes.White : dim,
+            });
+            column.Children.Add(new TextBlock
+            {
+                Text = ChordSheet.KeyName(moved) is { Length: > 0 } name ? name : "?", FontSize = 14, FontWeight = FontWeights.SemiBold,
+                HorizontalAlignment = HorizontalAlignment.Center, Foreground = current ? Brushes.White : text, Margin = new Thickness(0, 2, 0, 0),
+            });
+            column.Children.Add(new TextBlock
+            {
+                Text = shift == white ? "white keys" : " ", FontSize = 10, HorizontalAlignment = HorizontalAlignment.Center,
+                Foreground = current ? Brushes.White : dim, Margin = new Thickness(0, 0, 0, 4),
+            });
+            column.Children.Add(new Border { Height = 1, Background = current ? Brushes.White : (Brush)FindResource("Line"), Opacity = 0.5, Margin = new Thickness(0, 0, 0, 4) });
+            foreach (var label in chords)
+                column.Children.Add(new TextBlock
+                {
+                    Text = ChordSheet.ChordName(ChordSheet.Transpose(label, shift), key, false), FontSize = 13,
+                    HorizontalAlignment = HorizontalAlignment.Center, Margin = new Thickness(0, 1, 0, 1),
+                    Foreground = current ? Brushes.White : text,
+                });
+            var normal = current ? accent : Brushes.Transparent;
+            var hover = new SolidColorBrush(Color.FromRgb(0x43, 0x48, 0x56));
+            var cell = new Border
+            {
+                Child = column, CornerRadius = new CornerRadius(4), Background = normal, Cursor = Cursors.Hand, MinWidth = 86,
+                ToolTip = shift == 0 ? "The chords as the song is played" : $"Chords shown {Math.Abs(shift)} semitone{(Math.Abs(shift) == 1 ? "" : "s")} {(shift > 0 ? "up" : "down")}; the keyboard sounds the song's key",
+            };
+            var chosen = shift;
+            cell.MouseEnter += (_, _) => { if (!current) cell.Background = hover; };
+            cell.MouseLeave += (_, _) => cell.Background = normal;
+            cell.MouseLeftButtonUp += (_, _) => choose(chosen);
+            Grid.SetColumn(cell, shift + 6);
+            grid.Children.Add(cell);
+        }
+        var panel = new StackPanel();
+        panel.Children.Add(new TextBlock
+        {
+            Text = chords.Count > 0 ? "Transpose: the key, and the song's most played chords there" : "Transpose: the key (no chords detected)",
+            Foreground = dim, FontSize = 11, Margin = new Thickness(14, 10, 14, 0),
+        });
+        panel.Children.Add(grid);
+        return new Border
+        {
+            Child = panel, Background = (Brush)FindResource("Panel"), BorderBrush = (Brush)FindResource("Line"),
+            BorderThickness = new Thickness(1), CornerRadius = new CornerRadius(6),
+        };
     }
 
     // ------------------------------------------------------------------ MIDI keyboard
@@ -387,6 +492,34 @@ public partial class MainWindow : Window
         menu.IsOpen = true;
     }
 
+    private (LaneView Lane, int Section, DateTime Until)? _riffPlaying;
+
+    /// <summary>
+    /// Plays a section's riff twice on the keyboard sound, at the section's tempo, as it sounds in
+    /// the song (not moved to C); a second click stops it.
+    /// </summary>
+    private void PlayRiff(LaneView lane, int section)
+    {
+        if (_song is null || lane.RiffIn(section) is not { } riff) return;
+        EnsureSynth();
+        if (_synth is null) { MessageBox.Show(this, _synthError ?? "The keyboard sound is off.", "Blooper Player"); return; }
+        if (_riffPlaying is { } p && p.Lane == lane && p.Section == section && DateTime.Now < p.Until)
+        {
+            _synth.StopNotes();
+            _riffPlaying = null;
+            return;
+        }
+        var chapter = _song.Manifest.Chapters[section];
+        var bar = chapter.Measures[Math.Clamp(riff.FirstBar, 0, chapter.Measures.Count - 1)];
+        var beat = 60.0 / bar.Bpm;
+        var beatsPerBar = Math.Max(bar.Beats.Count, 1);
+        var length = riff.Bars * beatsPerBar * beat;
+        const int times = 2;
+        _synth.PlayNotes(Enumerable.Range(0, times).SelectMany(i =>
+            riff.Notes.Select(n => (i * length + n.Beat * beat, n.Beats * beat, n.Midi, 96))));
+        _riffPlaying = (lane, section, DateTime.Now.AddSeconds(times * length + 0.5));
+    }
+
     /// <summary>The song's first chord in a section (as it sounds, not as shown in C), or null.</summary>
     private string? FirstChord(int section)
         => _song!.Manifest.Chapters[section].Chords.FirstOrDefault(c => c.Label != "N")?.Label;
@@ -402,7 +535,7 @@ public partial class MainWindow : Window
             var n = label.Length > 1 && label[1] is '#' or 'b' ? 2 : 1;
             root = Array.IndexOf(names, label[..1]);
             if (n == 2) root = (root + (label[1] == '#' ? 1 : 11)) % 12;
-            var suffix = label[n..].Split('/')[0];
+            var suffix = ChordLabel.Parse(label).Chord[n..];
             minor = suffix.StartsWith('m') && !suffix.StartsWith("maj");
         }
         if (bass) return [36 + root];
@@ -587,7 +720,7 @@ public partial class MainWindow : Window
 
     private void OnDragOver(object sender, DragEventArgs e)
     {
-        e.Effects = BloopFile(e) is not null ? DragDropEffects.Copy : DragDropEffects.None;
+        e.Effects = DroppedFiles(e).Count > 0 ? DragDropEffects.Copy : DragDropEffects.None;
         TitleArea.BorderBrush = (Brush)FindResource("Accent");
         TitleArea.BorderThickness = new Thickness(e.Effects == DragDropEffects.Copy ? 2 : 0);
         e.Handled = true;
@@ -596,12 +729,90 @@ public partial class MainWindow : Window
     private async void OnDrop(object sender, DragEventArgs e)
     {
         TitleArea.BorderThickness = new Thickness(0);
-        if (BloopFile(e) is { } path) await LoadAsync(path);
+        var files = DroppedFiles(e);
+        // a bundle opens at once; songs are analyzed one after another, and the last one done opens
+        if (files.FirstOrDefault(f => f.EndsWith(SongBundle.Extension, StringComparison.OrdinalIgnoreCase)) is { } bundle) await LoadAsync(bundle);
+        foreach (var song in files.Where(AnalyzerRun.IsAudio)) await OpenAsync(song);
     }
 
-    private static string? BloopFile(DragEventArgs e)
+    private static List<string> DroppedFiles(DragEventArgs e)
         => e.Data.GetData(DataFormats.FileDrop) is string[] files
-           && files.FirstOrDefault(f => f.EndsWith(SongBundle.Extension, StringComparison.OrdinalIgnoreCase)) is { } f ? f : null;
+            ? files.Where(f => f.EndsWith(SongBundle.Extension, StringComparison.OrdinalIgnoreCase) || AnalyzerRun.IsAudio(f)).ToList()
+            : [];
+
+    // ------------------------------------------------------------------ analyzing dropped songs
+
+    private readonly Queue<string> _toAnalyze = new();
+    private CancellationTokenSource? _analysisCancel;
+    private readonly System.Windows.Threading.DispatcherTimer _analysisClock = new() { Interval = TimeSpan.FromSeconds(1) };
+    private DateTime _analysisStarted;
+
+    /// <summary>The library dropped songs are analyzed into.</summary>
+    private string LibraryFolder => _settings.LibraryFolder
+        ?? Path.Combine(Environment.GetFolderPath(Environment.SpecialFolder.MyDocuments), "Blooper");
+
+    /// <summary>Opens a bundle, or analyzes a song file first (queued behind one being analyzed).</summary>
+    public async Task OpenAsync(string path)
+    {
+        if (path.EndsWith(SongBundle.Extension, StringComparison.OrdinalIgnoreCase)) { await LoadAsync(path); return; }
+        _toAnalyze.Enqueue(path);
+        if (_analysisCancel is not null) { UpdateAnalysisTitle(); return; }  // the running loop takes it
+
+        _analysisCancel = new CancellationTokenSource();
+        AnalysisBar.Visibility = Visibility.Visible;
+        _analysisClock.Tick -= OnAnalysisClock;
+        _analysisClock.Tick += OnAnalysisClock;
+        _analysisClock.Start();
+        try
+        {
+            while (_toAnalyze.Count > 0)
+            {
+                var song = _toAnalyze.Peek();
+                _analysisStarted = DateTime.Now;
+                UpdateAnalysisTitle();
+                AnalysisStep.Text = "Starting the analyzer";
+                var run = new AnalyzerRun();
+                run.Step += step => Dispatcher.BeginInvoke(() => AnalysisStep.Text = step);
+                try
+                {
+                    var bundle = await run.RunAsync(song, LibraryFolder, _analysisCancel.Token);
+                    _toAnalyze.Dequeue();
+                    // open it at once, unless a song is playing: then ask (playback goes on meanwhile)
+                    if (_engine is not { IsPlaying: true }
+                        || MessageBox.Show(this, $"{Path.GetFileNameWithoutExtension(song)} is analyzed. Open it now?{Environment.NewLine}{Environment.NewLine}{bundle}",
+                            "Blooper Player", MessageBoxButton.YesNo, MessageBoxImage.Question) == MessageBoxResult.Yes)
+                        await LoadAsync(bundle);
+                }
+                catch (OperationCanceledException) { _toAnalyze.Clear(); }
+                catch (Exception ex)
+                {
+                    _toAnalyze.Dequeue();
+                    MessageBox.Show(this, $"{Path.GetFileName(song)} could not be analyzed.{Environment.NewLine}{Environment.NewLine}{ex.Message}",
+                        "Blooper Player", MessageBoxButton.OK, MessageBoxImage.Warning);
+                }
+            }
+        }
+        finally
+        {
+            _analysisClock.Stop();
+            _analysisCancel.Dispose();
+            _analysisCancel = null;
+            AnalysisBar.Visibility = Visibility.Collapsed;
+        }
+    }
+
+    private void UpdateAnalysisTitle()
+    {
+        if (_toAnalyze.Count == 0) return;
+        var waiting = _toAnalyze.Count - 1;
+        AnalysisTitle.Text = $"Analyzing {Path.GetFileNameWithoutExtension(_toAnalyze.Peek())}" + (waiting > 0 ? $"  (then {waiting} more)" : "");
+        AnalysisBar.ToolTip = $"Into {LibraryFolder}";
+    }
+
+    private void OnAnalysisClock(object? sender, EventArgs e)
+        => AnalysisElapsed.Text = (DateTime.Now - _analysisStarted).ToString(@"m\:ss");
+
+    private void OnCancelAnalysis(object sender, RoutedEventArgs e) => _analysisCancel?.Cancel();
 
     // ------------------------------------------------------------------ the grid
 
@@ -664,6 +875,7 @@ public partial class MainWindow : Window
         };
         lane.Seek += OnLaneSeek;
         if (stem is not null) lane.SoundsClicked += (section, at) => ShowSuggestions(lane, section, at);
+        if (stem is not null) lane.RiffClicked += section => PlayRiff(lane, section);
         Grid.SetRow(lane, row);
         Grid.SetColumn(lane, 1);
         LanesGrid.Children.Add(lane);
@@ -925,6 +1137,24 @@ public partial class MainWindow : Window
             SetOffset(HScroll.Value - e.Delta);
             e.Handled = true;
         }
+    }
+
+    /// <summary>Scrolls through the song 40 px a frame and times each frame (layout and drawing on the UI thread).</summary>
+    public async Task<string> ScrollBenchAsync()
+    {
+        var times = new List<double>();
+        var watch = new System.Diagnostics.Stopwatch();
+        for (var offset = 0.0; offset < HScroll.Maximum && times.Count < 400; offset += 40)
+        {
+            watch.Restart();
+            SetOffset(offset);
+            UpdateLayout();
+            await Dispatcher.InvokeAsync(() => { }, System.Windows.Threading.DispatcherPriority.Render);
+            times.Add(watch.Elapsed.TotalMilliseconds);
+        }
+        times.Sort();
+        return $"{times.Count} frames, {ActualWidth:F0}x{ActualHeight:F0}: median {times[times.Count / 2]:F1} ms, "
+               + $"90% {times[(int)(times.Count * 0.9)]:F1} ms, max {times[^1]:F1} ms\n";
     }
 
     private void InvalidateLanes()

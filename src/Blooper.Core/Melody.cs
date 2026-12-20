@@ -27,3 +27,13 @@ public sealed record MelodyNote(TimeSpan Start, TimeSpan End, int Midi, double C
     /// <summary>How far the sung pitch is from the note (median, in cents): near ±50 it could be either neighbor.</summary>
     public double Cents { get; init; }
 }
+
+/// <summary>The notes an instrument stem plays (transcribed; several at once), for one stem.</summary>
+/// <param name="Stem">bass, guitar, piano or other.</param>
+/// <param name="Notes">In time order.</param>
+/// <param name="Transcriber">Which model transcribed them.</param>
+public sealed record StemNotes(string Stem, IReadOnlyList<PlayedNote> Notes, string Transcriber);
+
+/// <param name="Midi">MIDI note number (60 = C4), relative to the song's tuning.</param>
+/// <param name="Velocity">0..1: how loud the transcriber heard it.</param>
+public sealed record PlayedNote(TimeSpan Start, TimeSpan End, int Midi, double Velocity);

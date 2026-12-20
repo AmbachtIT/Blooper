@@ -156,6 +156,7 @@ public class ChordSpellingTests
         Assert.Equal("C", ChordSheet.Spell("C", flats: true));
         Assert.Equal("Eb/Bb", ChordSheet.Spell("D#/A#", flats: true));
         Assert.Equal("D/F#", ChordSheet.Spell("D/F#", flats: false));
+        Assert.Equal("Bb\u00B9", ChordSheet.Spell("A#\u00B9", flats: true));   // an inversion keeps its mark
     }
 }
 
@@ -275,9 +276,33 @@ public class WhiteKeyTransposeTests
     public void SlashChordsMoveTheBassNoteToo()
     {
         // E minor -> A minor: Em C G D/F# -> Am F C G/B
-        var (moved, _) = ChordSheet.TransposeToWhiteKeys(Song("E", "minor", "Em", "C", "G", "D/F#"))!.Value;
-        Assert.Equal(["Am", "F", "C", "G/B"], moved.Chapters[0].Chords.Select(c => c.Label).ToArray());
+        var (moved, _) = ChordSheet.TransposeToWhiteKeys(Song("E", "minor", "Em", "C", "G", "D\u00B9", "C/D"))!.Value;
+        Assert.Equal(["Am", "F", "C", "G\u00B9", "F/G"], moved.Chapters[0].Chords.Select(c => c.Label).ToArray());
     }
+
+    [Fact]
+    public void MostPlayedChordsComeFirstWithoutNoChord()
+    {
+        var song = Song("D", "major", "D", "G", "D", "A", "N", "N", "D", "Bm", "A");
+        Assert.Equal(["D", "A", "Bm", "G"], ChordSheet.MostPlayedChords(song));
+        Assert.Equal(["D", "A"], ChordSheet.MostPlayedChords(song, max: 2));
+    }
+
+    [Theory]
+    [InlineData("D", -2, "C")]
+    [InlineData("Bm", -2, "Am")]
+    [InlineData("D/F#", 2, "E/G#")]
+    [InlineData("C7", -1, "B7")]
+    [InlineData("N", 3, "N")]
+    public void MovesAChordLabel(string label, int semitones, string expected)
+        => Assert.Equal(expected, ChordSheet.Transpose(label, semitones));
+
+    [Theory]
+    [InlineData("D", "major", -2)]
+    [InlineData("C", "major", 0)]
+    [InlineData("E", "minor", 5)]
+    public void WhiteKeyShiftIsTheShortWayToCOrAMinor(string tonic, string mode, int expected)
+        => Assert.Equal(expected, ChordSheet.WhiteKeyShift(Song(tonic, mode)));
 }
 
 public class RomanNumeralTests
@@ -295,10 +320,12 @@ public class RomanNumeralTests
     [InlineData("A", "minor", "G", "VII")]
     [InlineData("A", "minor", "E", "V")]
     [InlineData("A", "minor", "Dm", "iv")]
-    [InlineData("G", "major", "D/F#", "V6")]      // third in the bass
-    [InlineData("G", "major", "C/G", "IV64")]     // fifth in the bass
-    [InlineData("G", "major", "D7/C", "V42")]     // seventh in the bass
-    [InlineData("G", "major", "D7/F#", "V65")]
+    [InlineData("G", "major", "D/F#", "V6")]          // the bass on the third
+    [InlineData("G", "major", "D\u00B9", "V6")]      // voiced with the third lowest
+    [InlineData("G", "major", "C\u00B2", "IV64")]    // fifth in the bass
+    [InlineData("G", "major", "D7\u00B3", "V42")]    // seventh in the bass
+    [InlineData("G", "major", "D7\u00B9", "V65")]
+    [InlineData("G", "major", "C/D", "IV/D")]         // a bass note outside the chord
     [InlineData("Bb", "major", "F", "V")]          // flat key names
     [InlineData("C", "major", "N", "N")]
     public void ChordsBecomeScaleDegrees(string tonic, string mode, string chord, string expected)
@@ -314,6 +341,66 @@ public class SongBundleTests
 {
     private static BundleInfo Info(params BundleStem[] stems)
         => new(SongBundle.FormatName, SongBundle.FormatVersion, "A", "T", null, null, "0.8.0", "0.8.0", DateTimeOffset.Now, stems);
+
+    [Theory]
+    [InlineData("D:/Songs/Cranberries - Zombie.mp3", "source/Cranberries - Zombie.mp3")]
+    [InlineData("D:/Songs/M\u00f6tley Cr\u00fce - Kickstart.flac", "source/M_tley Cr_e - Kickstart.flac")]
+    [InlineData("D:/Songs/.hidden.wav", "source/song.wav")]
+    public void SourceEntriesAreSafeNames(string path, string expected)
+    {
+        Assert.Equal(expected, SongBundle.SourceEntryFor(path));
+        SongBundle.Validate(Info() with { SourceEntry = expected });
+    }
+
+    [Theory]
+    [InlineData("source/../evil.exe")]
+    [InlineData("stems/vocals.flac")]
+    [InlineData("source/sub/x.mp3")]
+    [InlineData("source/x")]
+    public void RejectsOtherSourceEntries(string entry)
+        => Assert.Throws<InvalidDataException>(() => SongBundle.Validate(Info() with { SourceEntry = entry }));
+
+    [Fact]
+    public void AcceptsOpusStemsWithTheirFileChecksum()
+    {
+        var stem = new BundleStem("vocals", "stems/vocals.opus", null, "abc", 44100);
+        SongBundle.Validate(Info(stem));
+        Assert.True(stem.Lossy);
+        Assert.Equal("abc", stem.AudioKey);
+        Assert.False(new BundleStem("vocals", "stems/vocals.flac", "x").Lossy);
+    }
+
+    [Theory]
+    [InlineData("stems/vocals.opus", null, null)]     // an Opus stem without its checksum
+    [InlineData("stems/vocals.flac", null, "abc")]    // a FLAC stem is checked by its samples
+    [InlineData("stems/vocals.ogg", null, "abc")]
+    public void RejectsStemsWithoutTheRightChecksum(string file, string? pcm, string? fileMd5)
+        => Assert.Throws<InvalidDataException>(() => SongBundle.Validate(Info(new BundleStem("vocals", file, pcm, fileMd5))));
+
+    [Fact]
+    public void DrumPartsGetALowerOpusRate()
+    {
+        Assert.Equal(128, SongBundle.OpusKbps("vocals"));
+        Assert.Equal(128, SongBundle.OpusKbps("drums"));
+        Assert.Equal(64, SongBundle.OpusKbps("drums_kick"));
+    }
+
+    [Fact]
+    public void ReadsTheWavSampleRate()
+    {
+        var wav = Path.Combine(Path.GetTempPath(), $"rate-{Guid.NewGuid():N}.wav");
+        try
+        {
+            using (var w = new BinaryWriter(File.Create(wav)))
+            {
+                w.Write("RIFF"u8); w.Write(4 + 8 + 4 + 8 + 16); w.Write("WAVE"u8);
+                w.Write("LIST"u8); w.Write(4); w.Write("INFO"u8);   // a chunk before fmt
+                w.Write("fmt "u8); w.Write(16); w.Write((short)3); w.Write((short)2); w.Write(48000); w.Write(48000 * 8); w.Write((short)8); w.Write((short)32);
+            }
+            Assert.Equal(48000, SongBundle.WavSampleRate(wav));
+        }
+        finally { File.Delete(wav); }
+    }
 
     [Fact]
     public void AcceptsPlainStemEntries()
@@ -414,8 +501,10 @@ public class PlayedChordsTests
     [Theory]
     [InlineData(new[] { 60, 64, 67 }, "C")]
     [InlineData(new[] { 57, 60, 64 }, "Am")]
-    [InlineData(new[] { 64, 67, 72 }, "C/E")]            // first inversion
-    [InlineData(new[] { 54, 62, 66, 69 }, "D/F#")]       // Zombie's D/F#
+    [InlineData(new[] { 64, 67, 72 }, "C\u00B9")]       // first inversion
+    [InlineData(new[] { 54, 62, 66, 69 }, "D\u00B9")]   // Zombie's D over F#
+    [InlineData(new[] { 55, 60, 64, 67 }, "C\u00B2")]   // second inversion
+    [InlineData(new[] { 50, 60, 64, 67 }, "C/D")]        // a bass note outside the chord
     [InlineData(new[] { 55, 59, 62, 65 }, "G7")]
     [InlineData(new[] { 55, 59, 65 }, "G7")]             // no fifth
     [InlineData(new[] { 60, 62, 67 }, "Csus2")]          // bass decides: not Gsus4/C
@@ -427,7 +516,8 @@ public class PlayedChordsTests
         => Assert.Equal(expected, PlayedChords.Recognize(notes));
 
     [Theory]
-    [InlineData("D", "D/F#", ChordVerdict.Correct)]
+    [InlineData("D", "D\u00B9", ChordVerdict.Correct)]
+    [InlineData("C", "C/D", ChordVerdict.Correct)]
     [InlineData("D7", "D", ChordVerdict.Correct)]
     [InlineData("Dm", "D", ChordVerdict.Wrong)]
     [InlineData("Em", "Em", ChordVerdict.Correct)]

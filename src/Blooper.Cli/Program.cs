@@ -7,6 +7,7 @@ using Blooper.Analyzer.Sounds;
 using Blooper.Core;
 using Blooper.Tools;
 
+EnvironmentRefresh.AddBlooperTools();  // ffmpeg Blooper downloaded itself, if it did
 var log = new ConsoleLogger();
 var command = args.Length == 0 ? "help" : args[0].ToLowerInvariant();
 
@@ -21,9 +22,122 @@ return command switch
     "reorganize" => RunReorganize(args, log),
     "unpack" => await RunUnpackAsync(args, log),
     "sounds" => await RunSoundsAsync(args, log),
+    "riffs" => await RunRiffsAsync(args, log),
+    "import" => await RunImportAsync(args, log),
+    "reanalyze" => await RunReanalyzeAsync(args, log),
     "help" or "-h" or "--help" => PrintHelp(),
     _ => Unknown(command),
 };
+
+// Analyzes one song file into a library folder (<out>\<Artist>\<Title>, with catalog.json) and ends
+// with "BUNDLE: <path>" (what the player opens). A song analyzed before (same MD5) is not analyzed again.
+static async Task<int> RunImportAsync(string[] args, IConsoleLogger log)
+{
+    if (args.Length < 3 || args[2] != "--out" || args.Length < 4 || !File.Exists(args[1]))
+    {
+        log.Error("Usage: blooper import <song file> --out <library folder>");
+        return 2;
+    }
+    var source = Path.GetFullPath(args[1]);
+    var output = Path.GetFullPath(args[3]);
+    Directory.CreateDirectory(output);
+    var catalog = Catalog.Load(output);
+    var md5 = Catalog.Md5Of(source);
+    if (catalog.Entries.FirstOrDefault(e => e.Status == "ok" && e.Md5 == md5) is { } done
+        && SongBundle.FindIn(Path.Combine(output, done.OutputFolder)) is { } existing)
+    {
+        log.Info($"Analyzed before: {done.Artist} - {done.Title}");
+        Console.WriteLine($"BUNDLE: {existing}");
+        return 0;
+    }
+
+    log.Info("Checking required tools…");
+    var reports = await new ToolBootstrap(log).EnsureAllAsync();
+    PrintReports(reports, log);
+    if (reports.Any(r => !r.Ok)) return 1;
+
+    var (artist, title) = await SongInfo.ReadAsync(source, Path.GetFileName(source));
+    var outRel = SongLayout.SongFolder(artist, title, Path.GetFileName(source), SongLayout.ArtistFolders(catalog.Entries),
+        folder => Directory.Exists(Path.Combine(output, folder)));
+    log.Info($"Analyzing {artist} - {title}");
+    var watch = Stopwatch.StartNew();
+    var entry = await AnalyzeIntoFolderAsync(source, source, md5, output, outRel, artist, title, reuseStems: false, [], log, watch);
+    catalog.Upsert(entry);
+    catalog.SaveJson();
+    catalog.TrySaveWorkbook(out _);
+    log.Info($"Done in {watch.Elapsed:mm\\:ss}");
+    Console.WriteLine($"BUNDLE: {SongBundle.PathIn(Path.Combine(output, outRel), artist, title)}");
+    return 0;
+}
+
+// Analyzes a song again from its bundle alone: the original song file in it, and its stems (unless
+// --separate-again). In a song folder (with analysis.json and stems) the folder is redone in place,
+// with its library catalog; elsewhere the bundle is replaced.
+static async Task<int> RunReanalyzeAsync(string[] args, IConsoleLogger log)
+{
+    if (args.Length < 2 || !File.Exists(args[1]) || !args[1].EndsWith(SongBundle.Extension, StringComparison.OrdinalIgnoreCase))
+    {
+        log.Error("Usage: blooper reanalyze <song.bloop> [--separate-again]");
+        return 2;
+    }
+    var bundle = Path.GetFullPath(args[1]);
+    var separate = args.Contains("--separate-again");
+    BundleInfo info;
+    using (var zip = System.IO.Compression.ZipFile.OpenRead(bundle)) info = SongBundle.ReadInfo(zip);
+    if (info.SourceEntry is null)
+    {
+        log.Error("This bundle has no song file in it (made before they were added); pack it again with `blooper pack <out> --library <dir>`, or analyze the song file.");
+        return 1;
+    }
+
+    log.Info("Checking required tools…");
+    var reports = await new ToolBootstrap(log).EnsureAllAsync();
+    PrintReports(reports, log);
+    if (reports.Any(r => !r.Ok)) return 1;
+
+    var temp = Path.Combine(Path.GetTempPath(), "blooper-reanalyze-" + Guid.NewGuid().ToString("N"));
+    try
+    {
+        var source = SongBundle.ExtractSource(bundle, Path.Combine(temp, "source"))!;
+        var folder = Path.GetDirectoryName(bundle)!;
+        var inPlace = File.Exists(Path.Combine(folder, SongExporter.AnalysisFile)) && Directory.Exists(Path.Combine(folder, SongExporter.StemsFolder));
+        var songDir = inPlace ? folder : Path.Combine(temp, "song");
+        if (!inPlace) await SongBundle.UnpackAsync(bundle, songDir, log);
+        // Opus stems are for playing along: a loose bundle's song is separated again from its original
+        // (a song folder keeps the stems the analysis exported, lossless)
+        if (!inPlace && !separate && info.Stems.Any(s => s.Lossy))
+        {
+            log.Info("The bundle's stems are compressed (Opus): separating the song again from its original file.");
+            separate = true;
+        }
+        var watch = Stopwatch.StartNew();
+        var entry = await AnalyzeIntoFolderAsync(source, info.SourceFile ?? Path.GetFileName(source), info.SourceMd5 ?? Catalog.Md5Of(source),
+            Path.GetDirectoryName(songDir)!, Path.GetFileName(songDir), info.Artist, info.Title, reuseStems: !separate, [], log, watch);
+        var result = SongBundle.PathIn(songDir, info.Artist, info.Title);
+        if (!inPlace) File.Copy(result, bundle, overwrite: true);
+        else
+            // the library catalog above the song folder, if any
+            for (var dir = Path.GetDirectoryName(folder); dir is not null; dir = Path.GetDirectoryName(dir))
+                if (File.Exists(Path.Combine(dir, "catalog.json")))
+                {
+                    var catalog = Catalog.Load(dir);
+                    if (catalog.Entries.FirstOrDefault(e => Path.GetFullPath(Path.Combine(dir, e.OutputFolder)).Equals(folder, StringComparison.OrdinalIgnoreCase)) is { } old)
+                    {
+                        catalog.Upsert(entry with { FileName = old.FileName, OutputFolder = old.OutputFolder });
+                        catalog.SaveJson();
+                        catalog.TrySaveWorkbook(out _);
+                    }
+                    break;
+                }
+        log.Info($"Done in {watch.Elapsed:mm\\:ss}");
+        Console.WriteLine($"BUNDLE: {(inPlace ? result : bundle)}");
+        return 0;
+    }
+    finally
+    {
+        try { if (Directory.Exists(temp)) Directory.Delete(temp, recursive: true); } catch (IOException) { }
+    }
+}
 
 // Shows (or with --write stores) SoundFont suggestions per section and stem for an analyzed song folder.
 static async Task<int> RunSoundsAsync(string[] args, IConsoleLogger log)
@@ -93,7 +207,7 @@ static async Task<CatalogEntry> AnalyzeIntoFolderAsync(string source, string rel
         manifest = CarrySectionNames(manifest, earlier, log);
         var stems = await new SongExporter(log).ExportAsync(manifest, outDir, artist, title);
         await AddSoundsAsync(outDir, log);
-        await SongBundle.EnsureInFolderAsync(outDir, artist, title, rel, md5, force: true);
+        await SongBundle.EnsureInFolderAsync(outDir, artist, title, rel, md5, source, force: true);
         log.Info($"  packed {Path.GetFileName(SongBundle.PathIn(outDir, artist, title))}");
         return new CatalogEntry
         {
@@ -319,6 +433,8 @@ static async Task<int> RunAnalyzeAsync(string[] args, IConsoleLogger log)
             .Select(kv => kv.Value.Path).ToList(),
         sidecar);
     chords = ChordDetector.AddBassNotes(chords, features);
+    chords = await new VoicingDetector(log).AddInversionsAsync(chords,
+        stems.Stems.ToDictionary(kv => kv.Key, kv => kv.Value.Path, StringComparer.OrdinalIgnoreCase), sidecar);
 
     var fingerprints = MeasureFingerprinter.Fingerprint(features, grid.Measures);
     var segmenter = new ChapterSegmenter(log);
@@ -368,6 +484,22 @@ static async Task<int> RunAnalyzeAsync(string[] args, IConsoleLogger log)
         {
             Melody = await new MelodyDetector(log).DetectAsync(vocalWave.Path, tuningCents, Path.Combine(sidecar, "melody.json")),
         };
+    var audible = songStems.Select(t => t.Stem).ToHashSet();
+    var instrumentWaves = NoteTranscriber.Stems.Where(s => audible.Contains(s) && stems.Stems.ContainsKey(s))
+        .ToDictionary(s => s, s => stems.Stems[s].Path);
+    if (melody && instrumentWaves.Count > 0)
+    {
+        try
+        {
+            var notes = await new NoteTranscriber(log).TranscribeAsync(instrumentWaves, tuningCents, Path.Combine(sidecar, "notes.json"));
+            manifest = manifest with { InstrumentNotes = notes, Chapters = RiffFinder.Find(manifest.Chapters, notes) };
+            LogRiffs(manifest, log);
+        }
+        catch (Exception e) when (e is not OperationCanceledException)
+        {
+            log.Warn($"  instrument notes not transcribed: {e.Message}");
+        }
+    }
     manifest = WithLyrics(manifest with
     {
         Stems = songStems,
@@ -380,6 +512,44 @@ static async Task<int> RunAnalyzeAsync(string[] args, IConsoleLogger log)
     var manifestPath = Path.Combine(sidecar, "manifest.json");
     await new ManifestWriter(log).WriteAsync(manifest, manifestPath);
     return 0;
+}
+
+// riffs <song folder>: transcribe its stems (or use the notes in its analysis) and print the riffs; writes nothing
+static async Task<int> RunRiffsAsync(string[] args, IConsoleLogger log)
+{
+    if (args.Length < 2 || !File.Exists(Path.Combine(args[1], SongExporter.AnalysisFile)))
+    {
+        log.Error("Usage: blooper riffs <song folder> [--save <analysis.json>]");
+        return 2;
+    }
+    var dir = args[1];
+    var manifest = await ManifestWriter.ReadAsync(Path.Combine(dir, SongExporter.AnalysisFile));
+    var notes = manifest.InstrumentNotes;
+    if (notes.Count == 0)
+    {
+        var waves = NoteTranscriber.Stems.Where(s => manifest.Stems.Any(t => t.Stem == s))
+            .Select(s => (s, Path.Combine(dir, SongExporter.StemsFolder, s + ".wav"))).Where(x => File.Exists(x.Item2))
+            .ToDictionary(x => x.s, x => x.Item2);
+        var json = Path.Combine(Path.GetTempPath(), $"blooper-notes-{Guid.NewGuid():N}.json");
+        try { notes = await new NoteTranscriber(log).TranscribeAsync(waves, manifest.TuningCents, json); }
+        finally { if (File.Exists(json)) File.Delete(json); }
+    }
+    var names = new[] { "C", "C#", "D", "D#", "E", "F", "F#", "G", "G#", "A", "A#", "B" };
+    var chapters = RiffFinder.Find(manifest.Chapters, notes);
+    // --save <file>: write the analysis with the notes and riffs there (to look at them in the player)
+    if (Array.IndexOf(args, "--save") is var at and > 0 && at + 1 < args.Length)
+        await new ManifestWriter(log).WriteAsync(manifest with { InstrumentNotes = notes, Chapters = chapters }, args[at + 1]);
+    foreach (var chapter in chapters)
+        foreach (var r in chapter.Riffs)
+            log.Info($"{chapter.Start:mm\\:ss} {chapter.DisplayName,-3} {r.Stem,-6} {r.Bars} bar(s) x{r.Repeats} agree {r.Agreement:P0}: " +
+                string.Join(" ", r.Notes.Select(n => $"{names[n.Midi % 12]}{n.Midi / 12 - 1}@{n.Beat:0.##}")));
+    return 0;
+}
+
+static void LogRiffs(AnalysisManifest manifest, IConsoleLogger log)
+{
+    var riffs = manifest.Chapters.SelectMany(c => c.Riffs.Select(r => $"{c.DisplayName}: {r.Stem} ({r.Bars} bar{(r.Bars > 1 ? "s" : "")}, x{r.Repeats}, {r.Agreement:P0})")).ToList();
+    log.Info(riffs.Count == 0 ? "  riffs: none" : "  riffs: " + string.Join("; ", riffs));
 }
 
 static async Task<int> RunLyricsAsync(string[] args, IConsoleLogger log)
@@ -678,7 +848,7 @@ static async Task<int> RunLibraryAsync(string[] args, IConsoleLogger log)
             {
                 log.Info($"  same content as {twin.FileName}; copying its results.");
                 CopyDirectory(Path.Combine(output, twin.OutputFolder), outDir);
-                await SongBundle.EnsureInFolderAsync(outDir, artist, title, rel, md5, force: true);
+                await SongBundle.EnsureInFolderAsync(outDir, artist, title, rel, md5, source, force: true);
                 catalog.Upsert(twin with
                 {
                     FileName = rel, Artist = artist, Title = title, OutputFolder = outRel,
@@ -729,7 +899,7 @@ static async Task<int> RunRefreshAsync(string[] args, IConsoleLogger log)
 {
     if (args.Length < 2 || !Directory.Exists(args[1]))
     {
-        log.Error("Usage: blooper refresh <library output folder> [--library <dir>] [--reanalyze [--before <time>]] [--karaoke] [--chords] [--melody] [--sounds] [--bundle] [--only <text>]");
+        log.Error("Usage: blooper refresh <library output folder> [--library <dir>] [--reanalyze [--before <time>]] [--karaoke] [--chords] [--melody] [--notes] [--sounds] [--bundle] [--only <text>]");
         return 2;
     }
     var output = Path.GetFullPath(args[1]);
@@ -737,6 +907,7 @@ static async Task<int> RunRefreshAsync(string[] args, IConsoleLogger log)
     var forceKaraoke = false;
     var redoChords = false; // --chords: redo chord recognition from the exported stems
     var addMelody = false;  // --melody: detect the melody from the exported vocal stem where missing
+    var addNotes = false;   // --notes: transcribe the instrument stems' notes where missing
     string? only = null;    // --only <text>: just the songs whose file name contains it
     var bundles = false;    // --bundle: also write <Artist> - <Title>.bloop where missing (always where it is out of date)
     var addSounds = false;  // --sounds: suggest SoundFont presets per section and stem where missing
@@ -759,6 +930,7 @@ static async Task<int> RunRefreshAsync(string[] args, IConsoleLogger log)
         else if (args[i] == "--karaoke") forceKaraoke = true;
         else if (args[i] == "--chords") redoChords = true;
         else if (args[i] == "--melody") addMelody = true;
+        else if (args[i] == "--notes") addNotes = true;
         else if (args[i] == "--only" && i + 1 < args.Length) only = args[++i];
         else if (args[i] == "--bundle") bundles = true;
         else if (args[i] == "--sounds") addSounds = true;
@@ -776,6 +948,7 @@ static async Task<int> RunRefreshAsync(string[] args, IConsoleLogger log)
     var count = 0;
     var chordCount = 0;
     var melodyCount = 0;
+    var notesCount = 0;
     var soundCount = 0;
     var catalogChanged = false;
     var stopFile = Path.Combine(output, "STOP");
@@ -843,6 +1016,30 @@ static async Task<int> RunRefreshAsync(string[] args, IConsoleLogger log)
                 log.Warn($"  melody not detected for {entry.FileName}: {e.Message}");
             }
         }
+        if (addNotes && manifest.InstrumentNotes.Count == 0)
+        {
+            var waves = NoteTranscriber.Stems
+                .Where(s => manifest.Stems.Any(t => t.Stem == s))
+                .Select(s => (s, Path.Combine(dir, SongExporter.StemsFolder, s + ".wav"))).Where(x => File.Exists(x.Item2))
+                .ToDictionary(x => x.s, x => x.Item2);
+            if (waves.Count > 0)
+            {
+                try
+                {
+                    var json = Path.Combine(Path.GetTempPath(), $"blooper-notes-{Guid.NewGuid():N}.json");
+                    try { manifest = manifest with { InstrumentNotes = await new NoteTranscriber(log).TranscribeAsync(waves, manifest.TuningCents, json) }; }
+                    finally { if (File.Exists(json)) File.Delete(json); }
+                    manifest = manifest with { Chapters = RiffFinder.Find(manifest.Chapters, manifest.InstrumentNotes) };
+                    LogRiffs(manifest, log);
+                    await new ManifestWriter(log).WriteAsync(manifest, analysis);
+                    notesCount++;
+                }
+                catch (Exception e) when (e is not OperationCanceledException)
+                {
+                    log.Warn($"  notes not transcribed for {entry.FileName}: {e.Message}");
+                }
+            }
+        }
         if (addSounds && manifest.SoundFont is null && File.Exists(ToolBootstrap.DefaultSoundFont))
         {
             try
@@ -868,7 +1065,8 @@ static async Task<int> RunRefreshAsync(string[] args, IConsoleLogger log)
         // the bundle holds analysis.json, artist and title: renew it when one of those changed
         var renamed = updated.Artist != entry.Artist || updated.Title != entry.Title;
         if ((bundles || SongBundle.FindIn(dir) is not null)
-            && await SongBundle.EnsureInFolderAsync(dir, artist, title, entry.FileName, entry.Md5, force: renamed))
+            && await SongBundle.EnsureInFolderAsync(dir, artist, title, entry.FileName, entry.Md5,
+                library is null ? null : Path.Combine(library, entry.FileName), force: renamed))
             bundleCount++;
         if (updated != entry) { catalog.Upsert(updated); catalogChanged = true; }
         count++;
@@ -881,7 +1079,7 @@ static async Task<int> RunRefreshAsync(string[] args, IConsoleLogger log)
         if (!catalog.TrySaveWorkbook(out var error)) log.Warn($"could not write {Catalog.WorkbookFile}: {error}");
     }
     if (reanalyze && !catalog.TrySaveWorkbook(out var workbookError)) log.Warn($"could not write {Catalog.WorkbookFile}: {workbookError}");
-    log.Info($"Refreshed {count} songs ({reanalyzed} analyzed again; tabs.txt, tabs.pdf; {karaokeCount} karaoke.mp3 written; chords redone for {chordCount}; melody added to {melodyCount}; sounds matched for {soundCount}; {bundleCount} bundles packed).");
+    log.Info($"Refreshed {count} songs ({reanalyzed} analyzed again; tabs.txt, tabs.pdf; {karaokeCount} karaoke.mp3 written; chords redone for {chordCount}; melody added to {melodyCount}; notes transcribed for {notesCount}; sounds matched for {soundCount}; {bundleCount} bundles packed).");
     return 0;
 }
 
@@ -906,6 +1104,7 @@ static async Task<AnalysisManifest> RedoChordsAsync(AnalysisManifest manifest, s
             stems.Where(kv => !kv.Key.Equals("vocals", StringComparison.OrdinalIgnoreCase) && !StemSet.IsDrumPart(kv.Key))
                 .Select(kv => kv.Value).ToList(),
             temp), features);
+        chords = await new VoicingDetector(log).AddInversionsAsync(chords, stems, temp);
         return manifest with
         {
             Chapters = manifest.Chapters.Select(c => c with { Chords = ChordDetector.Clip(chords, c.Start, c.End) }).ToList(),
@@ -931,21 +1130,24 @@ static async Task<int> RunPackAsync(string[] args, IConsoleLogger log)
 {
     if (args.Length < 2 || !Directory.Exists(args[1]))
     {
-        log.Error("Usage: blooper pack <song folder | library output folder> [--out <file or folder>] [--only <text>]");
+        log.Error("Usage: blooper pack <song folder | library output folder> [--library <dir>] [--out <file or folder>] [--only <text>]");
         return 2;
     }
     var input = Path.GetFullPath(args[1]);
     string? outPath = null;
     string? only = null;
+    string? library = null; // --library <dir>: put each song's original file in its bundle
     for (var i = 2; i < args.Length; i++)
     {
-        if (args[i] == "--out" && i + 1 < args.Length) outPath = Path.GetFullPath(args[++i]);
+        if (args[i] == "--library" && i + 1 < args.Length) library = Path.GetFullPath(args[++i]);
+        else if (args[i] == "--out" && i + 1 < args.Length) outPath = Path.GetFullPath(args[++i]);
         else if (args[i] == "--only" && i + 1 < args.Length) only = args[++i];
     }
 
     async Task Pack(string songDir, string bundle, string artist, string title, string? file, string? md5)
     {
-        var info = await SongBundle.PackAsync(songDir, bundle, artist, title, file, md5);
+        var info = await SongBundle.PackAsync(songDir, bundle, artist, title, file, md5,
+            library is not null && file is not null ? Path.Combine(library, file) : null);
         var before = Directory.EnumerateFiles(songDir, "*", SearchOption.AllDirectories).Sum(f => new FileInfo(f).Length);
         log.Info($"  {bundle}: {info.Stems.Count} stems, {new FileInfo(bundle).Length / 1e6:F0} MB (song folder {before / 1e6:F0} MB)");
     }
@@ -980,7 +1182,8 @@ static async Task<int> RunPackAsync(string[] args, IConsoleLogger log)
             if (outPath is null)
             {
                 // into each song folder, as the library run does
-                if (await SongBundle.EnsureInFolderAsync(songDir, e.Artist, e.Title, e.FileName, e.Md5)) count++;
+                if (await SongBundle.EnsureInFolderAsync(songDir, e.Artist, e.Title, e.FileName, e.Md5,
+                        library is null ? null : Path.Combine(library, e.FileName))) count++;
                 if (count > 0 && count % 25 == 0) log.Info($"  {count} songs packed");
                 continue;
             }
@@ -1160,13 +1363,23 @@ static int PrintHelp()
                                                   Rewrite tabs.txt and tabs.pdf of every analyzed song, and
                                                   karaoke.mp3 where missing (--karaoke: all). --library re-reads
                                                   artist and title. Not while a library run uses <out>.
-          blooper pack <song folder> [--out <file>]
+                                                  --chords, --melody, --notes (instrument notes), --sounds: add
+                                                  or redo those where missing or older.
+          blooper pack <song folder> [--library <dir>] [--out <file>]
                                                   Bundle a song folder into one .bloop file (ZIP: bundle.json,
-                                                  analysis.json, lossless FLAC stems); default <folder>.bloop.
-          blooper pack <out> [--out <dir>] [--only <text>]
+                                                  analysis.json, Opus stems, and with --library the
+                                                  original song file); default <folder>.bloop.
+          blooper pack <out> [--library <dir>] [--out <dir>] [--only <text>]
                                                   Bundle every analyzed song of a library output folder: into
                                                   each song folder (<Artist> - <Title>.bloop, as `library` does), or with
-                                                  --out into a separate tree. Skips up-to-date bundles.
+                                                  --out into a separate tree. Skips up-to-date bundles (with
+                                                  --library: unless they lack the song file); bundles in an
+                                                  older format are packed again.
+          blooper import <song file> --out <dir>  Analyze one song into a library folder (<dir>\<Artist>\<Title>,
+                                                  with its .bloop); prints BUNDLE: <path>. The player uses it.
+          blooper reanalyze <file.bloop> [--separate-again]
+                                                  Analyze a song again from its bundle alone (its song file and
+                                                  stems); a bundle in a song folder redoes the folder in place.
           blooper reorganize <out> [--dry-run]    Move every song folder to <Artist>\<Title> (one folder per
                                                   artist, spellings merged), rename bundles, remove empty folders.
                                                   Writes a journal of the moves. Not while a library run is busy.

@@ -7,6 +7,7 @@ namespace Blooper.Player;
 
 /// <summary>
 /// BlooperPlayer [file.bloop] opens the player (with that song).
+/// BlooperPlayer --snapshot out.txt file.bloop 0 --scroll-bench times full-screen scrolling instead.
 /// BlooperPlayer --snapshot out.png file.bloop [seconds] renders the window with the song at that
 /// position to a PNG and exits (to check the layout without a screen).
 /// </summary>
@@ -15,6 +16,7 @@ public partial class App : Application
     protected override async void OnStartup(StartupEventArgs e)
     {
         base.OnStartup(e);
+        Blooper.Tools.EnvironmentRefresh.AddBlooperTools();  // ffmpeg Blooper downloaded itself, if it did
         var args = e.Args;
         var snapshot = args.Length >= 3 && args[0] == "--snapshot";
         Blooper.Player.MainWindow.NoMidi = snapshot;
@@ -36,6 +38,31 @@ public partial class App : Application
                 window.DemoMidi(from - 10, from + 25);
             window.UpdateLayout();
             await Dispatcher.InvokeAsync(() => { }, System.Windows.Threading.DispatcherPriority.ApplicationIdle);
+            if (flags.Contains("--transpose-menu"))
+            {
+                // the transpose selector, rendered alone
+                var menu = window.TransposePanel(_ => { });
+                menu.Measure(new Size(double.PositiveInfinity, double.PositiveInfinity));
+                menu.Arrange(new Rect(menu.DesiredSize));
+                menu.UpdateLayout();
+                var image = new RenderTargetBitmap((int)Math.Ceiling(menu.ActualWidth), (int)Math.Ceiling(menu.ActualHeight), 96, 96, PixelFormats.Pbgra32);
+                image.Render(menu);
+                var png = new PngBitmapEncoder();
+                png.Frames.Add(BitmapFrame.Create(image));
+                await using (var file = File.Create(args[1])) png.Save(file);
+                Shutdown();
+                return;
+            }
+            if (flags.Contains("--scroll-bench"))
+            {
+                // full-screen scrolling, timed: what the UI thread spends per frame (args[1] gets the result)
+                window.Width = 3840;
+                window.Height = 2100;
+                window.UpdateLayout();
+                await File.WriteAllTextAsync(args[1], await window.ScrollBenchAsync());
+                Shutdown();
+                return;
+            }
             var content = (FrameworkElement)window.Content;
             var dpi = VisualTreeHelper.GetDpi(window);
             var bitmap = new RenderTargetBitmap((int)(content.ActualWidth * dpi.DpiScaleX), (int)(content.ActualHeight * dpi.DpiScaleY),
@@ -50,7 +77,7 @@ public partial class App : Application
         window.Show();
         if (args.Length >= 1 && File.Exists(args[0]))
         {
-            await window.LoadAsync(args[0]);
+            await window.OpenAsync(args[0]);  // a .bloop, or a song to analyze first
             if (Environment.GetEnvironmentVariable("BLOOPER_AUTOPLAY") is not null) window.StartPlayback();
         }
     }

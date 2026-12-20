@@ -12,6 +12,8 @@
 
   <ItemGroup>
     <!-- MIT; audio output and Media Foundation decoding (FLAC on Windows 10+) -->
+    <PackageReference Include="Concentus" Version="2.2.3" />
+    <PackageReference Include="Concentus.Oggfile" Version="1.0.7" />
     <PackageReference Include="MeltySynth" Version="2.4.1" />
     <PackageReference Include="NAudio" Version="2.2.1" />
   </ItemGroup>
@@ -19,6 +21,8 @@
   <ItemGroup>
     <ProjectReference Include="..\Blooper.Core\Blooper.Core.csproj" />
     <ProjectReference Include="..\Blooper.Analyzer\Blooper.Analyzer.csproj" />
+    <!-- the analyzer ships with the player: dropping a song runs Blooper.Cli.exe import next to BlooperPlayer.exe -->
+    <ProjectReference Include="..\Blooper.Cli\Blooper.Cli.csproj" />
   </ItemGroup>
 
 </Project>

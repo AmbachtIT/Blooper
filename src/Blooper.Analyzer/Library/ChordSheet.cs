@@ -126,7 +126,28 @@ public static class ChordSheet
         return (Transpose(manifest, shift), shift);
     }
 
-    internal static AnalysisManifest Transpose(AnalysisManifest manifest, int semitones)
+    /// <summary>Semitones (-6..+6) that move the song to C major / A minor, 0 if it is there or the key is unknown.</summary>
+    public static int WhiteKeyShift(AnalysisManifest manifest)
+        => TransposeToWhiteKeys(manifest) is var (_, shift) ? shift : 0;
+
+    /// <summary>
+    /// The chords played longest in the song, most first (at most <paramref name="max"/>, no "N"),
+    /// as labels (spell them with <see cref="ChordName"/> for the key).
+    /// </summary>
+    public static IReadOnlyList<string> MostPlayedChords(AnalysisManifest manifest, int max = 10)
+        => manifest.Chapters.SelectMany(c => c.Chords)
+            .Where(s => s.Label != "N")
+            .GroupBy(s => s.Label)
+            .Select(g => (Label: g.Key, Seconds: g.Sum(s => (s.End - s.Start).TotalSeconds)))
+            .OrderByDescending(g => g.Seconds).ThenBy(g => g.Label, StringComparer.Ordinal)
+            .Take(max).Select(g => g.Label).ToList();
+
+    /// <summary>A chord label (or note name) moved by some semitones, in sharps ("D/F#" +2 is "E/G#").</summary>
+    public static string Transpose(string label, int semitones)
+        => semitones == 0 ? label : MapNotes(label, root => Sharps[((root + semitones) % 12 + 12) % 12]);
+
+    /// <summary>The song moved by some semitones: chords, keys and melody.</summary>
+    public static AnalysisManifest Transpose(AnalysisManifest manifest, int semitones)
     {
         string Label(string label) => MapNotes(label, root => Sharps[((root + semitones) % 12 + 12) % 12]);
         IReadOnlyList<ScaleCandidate> Scales(IReadOnlyList<ScaleCandidate> scales)
@@ -161,9 +182,10 @@ public static class ChordSheet
 
     /// <summary>
     /// A chord as a Roman numeral in the key: upper case major, lower case minor ("Dm" in C major
-    /// is "ii", "G7" is "V7"); a slash chord gets the inversion figure: 6 / 64 for a triad with its
+    /// is "ii", "G7" is "V7"); an inversion gets its figure: 6 / 64 for a triad with its
     /// third / fifth in the bass, 65 / 43 / 42 for a 7th chord with its third / fifth / seventh
-    /// ("D/F#" in G major is "V6"). "N" stays "N"; a label it cannot read stays as it is.
+    /// ("D/F#" or "D¹" in G major is "V6"); a bass note outside the chord stays ("C/D" in G major is "IV/D").
+    /// "N" stays "N"; a label it cannot read stays as it is.
     /// </summary>
     /// <summary>
     /// A chord as shown to a player: spelled for the key ("A#" is "Bb" in F major), or as a Roman
@@ -172,13 +194,13 @@ public static class ChordSheet
     public static string ChordName(string label, Scale? key, bool roman)
         => roman && key is not null ? Roman(label, key) : Spell(label, NamesFor(key));
 
-    private const string BassNoteHint = "; /X = the bass plays X";
+    private const string BassNoteHint = "; /X = the bass plays X; \u00B9 \u00B2 \u00B3 = inversion, the chord's lowest note is its 3rd, 5th, 7th";
 
     internal static string Roman(string label, Scale key)
     {
         if (PitchClass(key.Tonic) is not { } tonic) return label;
-        var slash = label.IndexOf('/');
-        var chord = slash > 0 ? label[..slash] : label;
+        var parsed = ChordLabel.Parse(label);
+        var chord = parsed.Chord;
         var n = RootLength(chord);
         if (n == 0 || PitchClass(chord[..n]) is not { } root) return label;
         var suffix = chord[n..];
@@ -188,10 +210,20 @@ public static class ChordSheet
         var seventh = suffix is "7" or "maj7" or "m7";
         var quality = suffix switch { "" or "m" => "", "m7" => "7", _ => suffix };
 
-        var bassName = slash > 0 ? label[(slash + 1)..] : "";
-        var bassLength = RootLength(bassName);
-        if (bassLength == 0 || PitchClass(bassName[..bassLength]) is not { } bass) return numeral + quality;
-        var figure = (((bass - root) % 12 + 12) % 12) switch
+        // The figure is for the lowest note: the bass player's when there is one, else the voicing's.
+        var tones = ChordLabel.TonesOf(suffix);
+        int? lowest = null;
+        if (parsed.Bass is not null)
+        {
+            var bassLength = RootLength(parsed.Bass);
+            var bass = bassLength > 0 ? PitchClass(parsed.Bass[..bassLength]) : null;
+            var interval = bass is { } b ? ((b - root) % 12 + 12) % 12 : -1;
+            if (tones is null || !tones.Contains(interval)) return numeral + quality + "/" + parsed.Bass;
+            lowest = interval;
+        }
+        else if (parsed.Inversion > 0 && tones is not null && parsed.Inversion <= tones.Count) lowest = tones[parsed.Inversion - 1];
+        if (lowest is null) return numeral + quality;
+        var figure = lowest switch
         {
             3 or 4 => seventh ? "65" : "6",
             7 => seventh ? "43" : "64",
@@ -219,7 +251,7 @@ public static class ChordSheet
         var tonicNumeral = key.Mode == "minor" ? "i" : "I";
         lines.Insert(2, new SheetLine(SheetLineKind.Note,
             $"(chords as scale degrees of {KeyName(manifest)} ({tonicNumeral} = {Spell(key.Tonic, NamesFor(key))}): upper case = major, lower case = minor;"
-            + " 6 / 64 = third / fifth in the bass, 65 / 43 / 42 for 7th chords)"));
+            + " 6 / 64 = third / fifth in the bass, 65 / 43 / 42 for 7th chords; /X = the bass plays X, outside the chord)"));
         return lines;
     }
 

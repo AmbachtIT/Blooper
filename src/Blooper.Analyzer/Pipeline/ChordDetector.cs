@@ -131,37 +131,41 @@ public static class ChordDetector
     // A beat's bass note: its strongest pitch class in the bass stem, if it has this share of the beat.
     public const double BassNoteShare = 0.3;
 
+    // A bass note outside the chord (a slash chord) must have this share on every beat of the chord, ...
+    public const double OutsideBassShare = 0.4;
+
+    // ... over at least this many beats.
+    public const int OutsideBassBeats = 2;
+
     private static readonly string[] NoteNames = ["C", "C#", "D", "D#", "E", "F", "F#", "G", "G#", "A", "A#", "B"];
 
-    // Chord tones above the root that may be in the bass (an inversion), per chord suffix.
-    private static readonly Dictionary<string, int[]> InversionTones = new()
-    {
-        [""] = [4, 7], ["m"] = [3, 7], ["7"] = [4, 7, 10], ["maj7"] = [4, 7, 11], ["m7"] = [3, 7, 10],
-        ["sus4"] = [5, 7], ["sus2"] = [2, 7],
-    };
-
     /// <summary>
-    /// Slash chords: a chord gets its bass note ("D/F#") when the bass stem clearly plays another
-    /// chord tone than the root: on the chord's first beat and on at least half of its beats,
-    /// that note has at least <see cref="BassNoteShare"/> of the beat's bass (C2..B4).
+    /// Slash chords: when the bass stem clearly plays another note than the root, on the chord's
+    /// first beat and on at least half of its beats (that note has at least
+    /// <see cref="BassNoteShare"/> of the beat's bass, C2..B4), the chord gets it ("D/F#"). A note
+    /// outside the chord needs more (<see cref="OutsideBassShare"/> on every beat, at least
+    /// <see cref="OutsideBassBeats"/> beats): with the same evidence as a chord tone, bass notes
+    /// outside the chord made majmin_inv worse (Beatles 0.798 -> 0.788, Billboard 0.672 -> 0.660);
+    /// with this they are rare (0.07% of the time; the Beatles reference has 1.3%) and neutral.
     /// </summary>
     /// <remarks>
     /// Run after <see cref="ChordQualityRefiner"/>, which fixes the roots of inversions the bass
-    /// bonus got wrong. Measured on the Beatles: majmin_inv 0.797 -> 0.800; on 9 Billboard songs
-    /// 0.672 -> 0.673. A lower share (0.25, 0.2), or the strongest note over the whole chord,
-    /// made majmin_inv worse on both.
+    /// bonus got wrong. Inversions alone, measured on the Beatles: majmin_inv 0.797 -> 0.800; on 9
+    /// Billboard songs 0.672 -> 0.673. A lower share (0.25, 0.2), or the strongest note over the
+    /// whole chord, made majmin_inv worse on both.
     /// </remarks>
     public static IReadOnlyList<ChordSpan> AddBassNotes(IReadOnlyList<ChordSpan> spans, BeatFeatures features)
         => features.BassNotes.Count != features.Count ? spans
-            : spans.Select(s => BassNote(s, features.BeatTimes, features.BassNotes) is { } bass ? s with { Label = $"{s.Label}/{bass}" } : s).ToList();
+            : spans.Select(s => BassNote(s, features.BeatTimes, features.BassNotes) is { } bass
+                ? s with { Label = ChordLabel.WithBass(s.Label, Array.IndexOf(ChordLabel.NoteNames, bass)) } : s).ToList();
 
+
+    /// <summary>The note the bass clearly holds under the chord when it is not the root, or null.</summary>
     internal static string? BassNote(ChordSpan span, IReadOnlyList<double> beatTimes, IReadOnlyList<double[]> bassNotes)
     {
-        var label = span.Label;
-        if (label == NoChord || label.Contains('/')) return null;
-        var rootName = label.Length > 1 && label[1] == '#' ? label[..2] : label[..1];
-        var root = Array.IndexOf(NoteNames, rootName);
-        if (root < 0 || !InversionTones.TryGetValue(label[rootName.Length..], out var tones)) return null;
+        var label = ChordLabel.Parse(span.Label);
+        if (span.Label == NoChord || label.Bass is not null) return null;
+        if (ChordLabel.RootOf(label.Chord) is not var (root, _)) return null;
 
         var start = span.Start.TotalSeconds - 1e-3;
         var end = span.End.TotalSeconds - 1e-3;
@@ -169,9 +173,16 @@ public static class ChordDetector
             .Where(i => beatTimes[i] >= start && beatTimes[i] < end)
             .Select(i => bassNotes[i] is { Length: 12 } row && row.Max() >= BassNoteShare ? Array.IndexOf(row, row.Max()) : -1)
             .ToList();
-        if (notes.Count == 0 || notes[0] < 0 || notes.Count(n => n == notes[0]) * 2 < notes.Count) return null;
+        if (notes.Count == 0 || notes[0] < 0 || notes[0] == root || notes.Count(n => n == notes[0]) * 2 < notes.Count) return null;
         var interval = ((notes[0] - root) % 12 + 12) % 12;
-        return tones.Contains(interval) ? NoteNames[notes[0]] : null;
+        if (ChordLabel.TonesOf(ChordLabel.RootOf(label.Chord)!.Value.Suffix) is { } tones && tones.Contains(interval))
+            return NoteNames[notes[0]];
+        // A note outside the chord needs more: held on every beat of at least OutsideBassBeats, with
+        // OutsideBassShare of the bass on each (a passing note is not a slash chord).
+        var strong = Enumerable.Range(0, Math.Min(beatTimes.Count, bassNotes.Count))
+            .Where(i => beatTimes[i] >= start && beatTimes[i] < end)
+            .All(i => bassNotes[i] is { Length: 12 } row && row[notes[0]] >= OutsideBassShare);
+        return strong && notes.Count >= OutsideBassBeats ? NoteNames[notes[0]] : null;
     }
 
     /// <summary>The spans overlapping [start, end), clipped to that range.</summary>

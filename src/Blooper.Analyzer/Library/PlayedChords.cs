@@ -1,3 +1,5 @@
+using Blooper.Core;
+
 namespace Blooper.Analyzer.Library;
 
 public enum ChordVerdict { Correct, Wrong, NoChordExpected }
@@ -48,7 +50,7 @@ public static class PlayedChords
                     best = (root, suffix, shape.Count);
             }
         if (best is not var (r, s, _)) return null;
-        return Names[r] + s + (bass != r ? "/" + Names[bass] : "");
+        return ChordLabel.WithLowestNote(Names[r] + s, bass);  // played: C¹ for E lowest, C/D for a D under C
     }
 
     private static int Score(int size, bool exact, bool bassIsRoot) => (exact ? 100 : 0) + size * 10 + (bassIsRoot ? 1 : 0);
@@ -56,7 +58,7 @@ public static class PlayedChords
     /// <summary>
     /// Whether the played chord is the expected one: same root and the same kind of triad (major,
     /// minor, diminished, augmented); 7ths and the bass note do not count, so D or D7 is right for
-    /// D/F#. A sus chord or a power chord is right for either major or minor on its root.
+    /// D¹ or D/E. A sus chord or a power chord is right for either major or minor on its root.
     /// </summary>
     public static ChordVerdict Judge(string played, string? expected)
     {
@@ -73,8 +75,7 @@ public static class PlayedChords
 
     private static (int Root, Kind Kind)? Parse(string label)
     {
-        var slash = label.IndexOf('/');
-        if (slash > 0) label = label[..slash];
+        label = ChordLabel.Parse(label).Chord;
         if (label.Length == 0 || label[0] is < 'A' or > 'G') return null;  // "N" and the like
         var n = label.Length > 1 && label[1] is '#' or 'b' ? 2 : 1;
         var root = Array.IndexOf(Names, label[..1]);
