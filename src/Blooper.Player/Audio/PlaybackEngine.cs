@@ -20,6 +20,7 @@ public sealed class PlaybackEngine : IDisposable
     private readonly LoadedSong _song;
     private readonly BarTimeline _timeline;
     private readonly StemMixer _mixer;
+    private readonly TimeStretcher _stretcher;
     private IWavePlayer? _output;
     private LoopMode _loop = LoopMode.Off;
 
@@ -29,6 +30,14 @@ public sealed class PlaybackEngine : IDisposable
         _timeline = timeline;
         _mixer = new StemMixer(song.Stems, song.SampleRate);
         _mixer.Jumped += () => _pendingLoopUpdate = true;
+        _stretcher = new TimeStretcher(_mixer);
+    }
+
+    /// <summary>Playback speed (1 = as recorded), pitch unchanged.</summary>
+    public double Speed
+    {
+        get => _stretcher.Speed;
+        set => _stretcher.Speed = value;
     }
 
     private volatile bool _pendingLoopUpdate;
@@ -37,13 +46,16 @@ public sealed class PlaybackEngine : IDisposable
 
     public double Duration => _mixer.Frames / (double)_song.SampleRate;
 
-    /// <summary>What is heard now: the mixer's position less the output latency while playing.</summary>
+    /// <summary>
+    /// What is heard now, in song time: the mixer's position less, while playing, what the stretcher
+    /// and the output still hold (the output's latency counts at the playback speed).
+    /// </summary>
     public double Position
     {
         get
         {
-            var frames = _mixer.Position - (IsPlaying ? (long)_song.SampleRate * _latencyMs / 1000 : 0);
-            return Math.Max(0, frames / (double)_song.SampleRate);
+            var behind = IsPlaying ? _stretcher.BufferedFrames + _song.SampleRate * _latencyMs / 1000.0 * _stretcher.Speed : 0;
+            return Math.Max(0, (_mixer.Position - behind) / _song.SampleRate);
         }
     }
 
@@ -72,14 +84,14 @@ public sealed class PlaybackEngine : IDisposable
         try
         {
             var wasapi = new WasapiOut(AudioClientShareMode.Shared, useEventSync: true, WasapiLatencyMs);
-            wasapi.Init(_mixer);  // resamples when the device runs at another rate
+            wasapi.Init(_stretcher);  // resamples when the device runs at another rate
             _latencyMs = WasapiLatencyMs;
             return wasapi;
         }
         catch (Exception)
         {
             var waveOut = new WaveOutEvent { DesiredLatency = WaveOutLatencyMs, NumberOfBuffers = 3 };
-            waveOut.Init(_mixer);
+            waveOut.Init(_stretcher);
             _latencyMs = WaveOutLatencyMs;
             return waveOut;
         }
@@ -97,6 +109,7 @@ public sealed class PlaybackEngine : IDisposable
         // drop the buffered audio of the old position (also when paused: it would play on resume)
         if (_output is not null && _output.PlaybackState != PlaybackState.Stopped) _output.Stop();
         _mixer.Seek((long)(seconds * _song.SampleRate));
+        _stretcher.Reset();
         UpdateLoop(seconds);
         if (playing) _output!.Play();
     }

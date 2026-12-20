@@ -16,6 +16,9 @@ public sealed class PlayerSettings
     /// <summary>Semitones each song is shown moved by ("Artist - Title"), as last chosen.</summary>
     public Dictionary<string, int> Transpositions { get; set; } = [];
 
+    /// <summary>Playback speed per song ("Artist - Title"), as last chosen; songs not listed play at 1.</summary>
+    public Dictionary<string, double> Speeds { get; set; } = [];
+
     /// <summary>The keyboard's SoundFont (null: GeneralUser GS from bootstrap or next to the program).</summary>
     public string? SoundFont { get; set; }
     public int SoundBank { get; set; }

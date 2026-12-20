@@ -137,6 +137,8 @@ public partial class MainWindow : Window
             _open = null;
             ApplyTranspose();
             _engine = new PlaybackEngine(song, _context.Timeline);
+            _engine.Speed = _settings.Speeds.TryGetValue(SongKey, out var speed) ? speed : 1;
+            UpdateSpeedButton();
             _mutedStems.Clear();
             _mutedDrumParts.Clear();
             LoopOff.IsChecked = true;
@@ -145,7 +147,7 @@ public partial class MainWindow : Window
             ApplyGains();  // drum parts start at 0: the full drum stem already holds them
             UpdateTitle();
             EmptyHint.Visibility = Visibility.Collapsed;
-            PlayButton.IsEnabled = StopButton.IsEnabled = SaveButton.IsEnabled = true;
+            PlayButton.IsEnabled = StopButton.IsEnabled = SaveButton.IsEnabled = SpeedButton.IsEnabled = true;
             _lastPosition = _lastOffset = -1;
         }
         catch (Exception e)
@@ -310,6 +312,20 @@ public partial class MainWindow : Window
     /// is in there, listing the song's most played chords (longest first, at most 10) as played in
     /// that key. The current column is marked, and so is the one on the white keys (C major / A minor).
     /// </summary>
+    private static readonly Brush BlackKeyBrush = Frozen(Color.FromRgb(0x10, 0x11, 0x14));
+    private static readonly Brush BlackKeyEdge = Frozen(Color.FromRgb(0x4A, 0x4E, 0x58));
+
+    private static Brush Frozen(Color color)
+    {
+        var brush = new SolidColorBrush(color);
+        brush.Freeze();
+        return brush;
+    }
+
+    /// <summary>Whether a chord's root is a black key (C#, D#, F#, G#, A#).</summary>
+    private static bool IsBlackKeyRoot(string label)
+        => ChordLabel.RootOf(label) is { Root: 1 or 3 or 6 or 8 or 10 };
+
     public FrameworkElement TransposePanel(Action<int> choose)
     {
         var manifest = _song!.Manifest;
@@ -343,12 +359,23 @@ public partial class MainWindow : Window
             });
             column.Children.Add(new Border { Height = 1, Background = current ? Brushes.White : (Brush)FindResource("Line"), Opacity = 0.5, Margin = new Thickness(0, 0, 0, 4) });
             foreach (var label in chords)
-                column.Children.Add(new TextBlock
+            {
+                var played = ChordSheet.Transpose(label, shift);
+                var black = IsBlackKeyRoot(played);
+                // a chord on a black key's root sits on a dark chip, like the key itself
+                column.Children.Add(new Border
                 {
-                    Text = ChordSheet.ChordName(ChordSheet.Transpose(label, shift), key, false), FontSize = 13,
-                    HorizontalAlignment = HorizontalAlignment.Center, Margin = new Thickness(0, 1, 0, 1),
-                    Foreground = current ? Brushes.White : text,
+                    Child = new TextBlock
+                    {
+                        Text = ChordSheet.ChordName(played, key, false), FontSize = 13, HorizontalAlignment = HorizontalAlignment.Center,
+                        Foreground = current ? Brushes.White : text,
+                    },
+                    Background = black ? BlackKeyBrush : Brushes.Transparent, BorderBrush = black ? BlackKeyEdge : Brushes.Transparent,
+                    BorderThickness = new Thickness(1), CornerRadius = new CornerRadius(3),
+                    Padding = new Thickness(4, 0, 4, 0), Margin = new Thickness(0, 1, 0, 1),
+                    ToolTip = black ? "Its root is a black key" : null,
                 });
+            }
             var normal = current ? accent : Brushes.Transparent;
             var hover = new SolidColorBrush(Color.FromRgb(0x43, 0x48, 0x56));
             var cell = new Border
@@ -366,7 +393,7 @@ public partial class MainWindow : Window
         var panel = new StackPanel();
         panel.Children.Add(new TextBlock
         {
-            Text = chords.Count > 0 ? "Transpose: the key, and the song's most played chords there" : "Transpose: the key (no chords detected)",
+            Text = chords.Count > 0 ? "Transpose: the key, and the song's most played chords there (dark: the root is a black key)" : "Transpose: the key (no chords detected)",
             Foreground = dim, FontSize = 11, Margin = new Thickness(14, 10, 14, 0),
         });
         panel.Children.Add(grid);
@@ -1339,6 +1366,56 @@ public partial class MainWindow : Window
             TogglePlay();
             e.Handled = true;
         }
+        else if (e.Key is Key.OemOpenBrackets or Key.OemCloseBrackets && Keyboard.FocusedElement is not TextBox && _engine is not null)
+        {
+            // one step slower or faster along the menu's speeds
+            var now = _engine.Speed;
+            var next = e.Key == Key.OemOpenBrackets
+                ? SpeedSteps.Where(s => s < now - 1e-6).DefaultIfEmpty(SpeedSteps[0]).Max()
+                : SpeedSteps.Where(s => s > now + 1e-6).DefaultIfEmpty(SpeedSteps[^1]).Min();
+            ChooseSpeed(next);
+            e.Handled = true;
+        }
+    }
+
+    // ------------------------------------------------------------------ speed
+
+    private static readonly double[] SpeedSteps = [0.5, 0.6, 0.7, 0.75, 0.8, 0.85, 0.9, 0.95, 1, 1.1, 1.25];
+
+    private void OnSpeedButton(object sender, RoutedEventArgs e)
+    {
+        if (_engine is null) return;
+        var menu = new ContextMenu { PlacementTarget = SpeedButton, Placement = PlacementMode.Bottom };
+        menu.Items.Add(new MenuItem { Header = "Speed (pitch stays)", IsEnabled = false, FontWeight = FontWeights.SemiBold });
+        foreach (var speed in SpeedSteps.Reverse())
+        {
+            var item = new MenuItem
+            {
+                Header = speed == 1 ? "100%  as recorded" : $"{speed * 100:0}%",
+                IsCheckable = true, IsChecked = Math.Abs(_engine.Speed - speed) < 1e-6,
+            };
+            var chosen = speed;
+            item.Click += (_, _) => ChooseSpeed(chosen);
+            menu.Items.Add(item);
+        }
+        menu.IsOpen = true;
+    }
+
+    /// <summary>Sets the playback speed and remembers it for this song.</summary>
+    private void ChooseSpeed(double speed)
+    {
+        if (_engine is null || _song is null) return;
+        _engine.Speed = speed;
+        if (Math.Abs(speed - 1) < 1e-6) _settings.Speeds.Remove(SongKey); else _settings.Speeds[SongKey] = speed;
+        _settings.Save();
+        UpdateSpeedButton();
+    }
+
+    private void UpdateSpeedButton()
+    {
+        var speed = _engine?.Speed ?? 1;
+        SpeedText.Text = $"{speed * 100:0}%";
+        SpeedText.Foreground = Math.Abs(speed - 1) < 1e-6 ? (Brush)FindResource("Text") : (Brush)FindResource("Accent");
     }
 
     /// <summary>Sets the play position without playing (for screenshots and tests).</summary>

@@ -50,6 +50,10 @@
                     <Button x:Name="StopButton" Click="OnStop" ToolTip="Stop and go back to the start" Padding="14,6" IsEnabled="False">
                         <TextBlock Style="{StaticResource Glyph}" Text="&#xE71A;" FontSize="16" />
                     </Button>
+                    <Button x:Name="SpeedButton" Click="OnSpeedButton" Margin="6,0,0,0" Padding="10,6" IsEnabled="False"
+                            ToolTip="Speed: play the song slower or faster without changing its pitch ([ and ] step it)">
+                        <TextBlock x:Name="SpeedText" Text="100%" FontFamily="Consolas" FontSize="14" MinWidth="36" TextAlignment="Center" />
+                    </Button>
                 </StackPanel>
 
                 <StackPanel Grid.Column="4" VerticalAlignment="Center" MinWidth="150">
