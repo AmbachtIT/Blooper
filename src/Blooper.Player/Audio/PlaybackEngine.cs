@@ -105,9 +105,11 @@ public sealed class PlaybackEngine : IDisposable
     /// Plays from a section: right away when stopped or paused; while playing, from the next bar
     /// line, so the music keeps its pulse.
     /// </summary>
-    public void PlaySection(int section)
+    public void PlaySection(int section) => PlayFrom(_timeline.Sections[section].Start.TotalSeconds);
+
+    /// <summary>Plays from a time (a section's start, the intro, the outro), as <see cref="PlaySection"/> does.</summary>
+    public void PlayFrom(double start)
     {
-        var start = _timeline.Sections[section].Start.TotalSeconds;
         if (!IsPlaying)
         {
             Seek(start);
@@ -115,7 +117,8 @@ public sealed class PlaybackEngine : IDisposable
             return;
         }
         var bar = _timeline.BarAt(Position);
-        var at = bar >= 0 ? _timeline.Bars[bar].End : Position;
+        // in the intro or outro there is no bar line to wait for
+        var at = bar >= 0 && _timeline.PartAt(Position) == TimelinePart.Bars ? _timeline.Bars[bar].End : Position;
         _mixer.ScheduleJump((long)(at * _song.SampleRate), (long)(start * _song.SampleRate));
     }
 
@@ -141,6 +144,10 @@ public sealed class PlaybackEngine : IDisposable
         {
             case LoopMode.Song:
                 region = (0, Duration);
+                break;
+            // in the intro or outro (no beat, no bars) a section or bar loop repeats the intro or outro
+            case LoopMode.Section or LoopMode.Bar when _timeline.PartAt(at) is var part and not TimelinePart.Bars:
+                region = _timeline.Span(part);
                 break;
             case LoopMode.Section when _timeline.SectionAt(at) is var s and >= 0:
                 region = (_timeline.Sections[s].Start.TotalSeconds, _timeline.Sections[s].End.TotalSeconds);

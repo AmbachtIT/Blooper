@@ -50,6 +50,7 @@ public sealed class LaneView : FrameworkElement
 {
     private static readonly Brush Background1 = Frozen(Color.FromRgb(0x24, 0x26, 0x2B));
     private static readonly Brush Background2 = Frozen(Color.FromRgb(0x29, 0x2B, 0x31));
+    private static readonly Brush EdgeBrush = Frozen(Color.FromRgb(0x1D, 0x1F, 0x23));
     private static readonly Pen BarPen = FrozenPen(Color.FromRgb(0x3A, 0x3D, 0x45), 1);
     private static readonly Pen SectionPen = FrozenPen(Color.FromRgb(0x8A, 0x8F, 0x9C), 2);
     private static readonly Brush TextBrush = Frozen(Color.FromRgb(0xD8, 0xDB, 0xE2));
@@ -133,6 +134,10 @@ public sealed class LaneView : FrameworkElement
         var t = Context.Timeline;
         if (t.Bars.Count == 0) return;
         var offset = Context.Offset;
+        // the intro and outro (sound without a beat, no bars) are set off by a darker ground
+        foreach (var (x, w) in new[] { t.IntroBox, t.OutroBox })
+            if (w > 0 && x - offset < width && x + w - offset > 0)
+                dc.DrawRectangle(EdgeBrush, null, new Rect(x - offset, 0, w, height));
 
         switch (Kind)
         {
@@ -142,11 +147,11 @@ public sealed class LaneView : FrameworkElement
             case LaneKind.Midi: DrawPlayed(dc, width, height); break;
         }
 
-        var first = Math.Max(0, (int)Math.Floor(offset / t.BarWidth));
-        var last = Math.Min(t.Bars.Count, (int)Math.Ceiling((offset + width) / t.BarWidth));
+        var first = Math.Max(0, t.BarAtX(offset));
+        var last = Math.Min(t.Bars.Count, t.BarAtX(offset + width) + 1);
         for (var i = first; i <= last; i++)
         {
-            var x = Math.Round(i * t.BarWidth - offset) + 0.5;
+            var x = Math.Round(t.BarX(i) - offset) + 0.5;
             var section = i == t.Bars.Count || i == 0 || t.Bars[i].FirstOfSection;
             dc.DrawLine(section ? SectionPen : BarPen, new Point(x, 0), new Point(x, height));
         }

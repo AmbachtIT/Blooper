@@ -1,9 +1,10 @@
 """Beat and downbeat tracking via beat_this (Foscarin et al., ISMIR 2024).
 
 Runs on the full mix (beat_this is trained on mixes, not drum stems) and writes
-JSON: {"beats": [seconds...], "downbeats": [seconds...], "device": "...",
-"beat_confidence": p, "downbeat_confidence": p}, where p is the network's mean
-probability (sigmoid of its frame logits) at the chosen beats / downbeats.
+JSON: {"beats": [seconds...], "downbeats": [seconds...], "beat_strengths": [p...],
+"device": "...", "beat_confidence": p, "downbeat_confidence": p}, where p is the
+network's probability (sigmoid of its frame logits) at each chosen beat, and its mean
+at the chosen beats / downbeats.
 """
 
 import argparse
@@ -17,17 +18,20 @@ from beat_this.inference import Audio2Beats, Audio2Frames
 FPS = 50  # beat_this frame rate
 
 
-def confidence(logits, times):
-    """Mean peak probability within one frame of each chosen time."""
-    if len(times) == 0:
-        return 0.0
+def strengths(logits, times):
+    """Peak probability within one frame of each chosen time."""
     probs = torch.sigmoid(logits.float()).cpu().numpy().ravel()
     peaks = []
     for t in times:
         i = int(round(t * FPS))
         window = probs[max(0, i - 1): i + 2]
-        if len(window):
-            peaks.append(float(window.max()))
+        peaks.append(float(window.max()) if len(window) else 0.0)
+    return peaks
+
+
+def confidence(logits, times):
+    """Mean peak probability within one frame of each chosen time."""
+    peaks = strengths(logits, times)
     return float(sum(peaks) / len(peaks)) if peaks else 0.0
 
 
@@ -50,6 +54,8 @@ def main(argv):
         json.dump({
             "beats": [float(b) for b in beats],
             "downbeats": [float(d) for d in downbeats],
+            # how sure the network is of each beat (a pickup needs sure beats)
+            "beat_strengths": strengths(beat_logits, beats),
             "device": device,
             "beat_confidence": confidence(beat_logits, beats),
             "downbeat_confidence": confidence(downbeat_logits, downbeats),

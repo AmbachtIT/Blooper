@@ -23,6 +23,7 @@ return command switch
     "unpack" => await RunUnpackAsync(args, log),
     "sounds" => await RunSoundsAsync(args, log),
     "riffs" => await RunRiffsAsync(args, log),
+    "grid" => await RunGridAsync(args, log),
     "import" => await RunImportAsync(args, log),
     "reanalyze" => await RunReanalyzeAsync(args, log),
     "help" or "-h" or "--help" => PrintHelp(),
@@ -438,8 +439,9 @@ static async Task<int> RunAnalyzeAsync(string[] args, IConsoleLogger log)
 
     var fingerprints = MeasureFingerprinter.Fingerprint(features, grid.Measures);
     var segmenter = new ChapterSegmenter(log);
-    var chapters = segmenter.Segment(grid.Measures, fingerprints);
-    log.Info($"  chapters: {chapters.Count}");
+    // chapters are found on whole bars; a pickup (upbeat) before the first bar opens the first chapter
+    var chapters = grid.WithPickup(segmenter.Segment(grid.Measures, fingerprints));
+    log.Info($"  chapters: {chapters.Count}" + (grid.Pickup is { } up ? $" (a pickup of {up.Beats.Count} beat{(up.Beats.Count > 1 ? "s" : "")} before the first bar)" : ""));
 
     var annotated = chapters.Select(ch => ch with
     {
@@ -511,6 +513,54 @@ static async Task<int> RunAnalyzeAsync(string[] args, IConsoleLogger log)
     LogAssessment(manifest, log);
     var manifestPath = Path.Combine(sidecar, "manifest.json");
     await new ManifestWriter(log).WriteAsync(manifest, manifestPath);
+    return 0;
+}
+
+// Builds the measure grid from raw beat_this output ({"beats", "downbeats", "duration"} JSON files, as
+// beats.py writes them), to compare beat-grid repairs without analyzing songs again. Writes
+// <name>.grid.json (beat times and per bar its start, end and beat count) into the output folder.
+static async Task<int> RunGridAsync(string[] args, IConsoleLogger log)
+{
+    if (args.Length < 4 || args[2] != "--out")
+    {
+        log.Error("Usage: blooper grid <beats.json | folder of them> --out <folder>");
+        return 2;
+    }
+    var inputs = Directory.Exists(args[1])
+        ? Directory.GetFiles(args[1], "*.json").Where(f => !f.EndsWith(".grid.json", StringComparison.OrdinalIgnoreCase)).ToArray()
+        : [args[1]];
+    Directory.CreateDirectory(args[3]);
+    var failed = 0;
+    foreach (var input in inputs)
+    {
+        using var doc = JsonDocument.Parse(await File.ReadAllTextAsync(input));
+        var root = doc.RootElement;
+        var beats = root.GetProperty("beats").EnumerateArray().Select(e => e.GetDouble()).ToArray();
+        var downbeats = root.GetProperty("downbeats").EnumerateArray().Select(e => e.GetDouble()).ToArray();
+        var duration = root.TryGetProperty("duration", out var d) ? d.GetDouble() : beats.LastOrDefault() + 1;
+        var strengths = root.TryGetProperty("beat_strengths", out var s) ? s.EnumerateArray().Select(e => e.GetDouble()).ToArray() : null;
+        object result;
+        try
+        {
+            if (beats.Length < MeasureDetector.MinBeatsForGrid || downbeats.Length < 2) throw new InvalidOperationException("free time");
+            var grid = MeasureDetector.BuildGrid(beats, downbeats, duration, strengths);
+            result = new
+            {
+                beatsPerMeasure = grid.BeatsPerMeasure,
+                bpm = grid.Bpm,
+                beats = grid.BeatTimes.Select(t => t.TotalSeconds),
+                bars = grid.Measures.Select(m => new { start = m.Start.TotalSeconds, end = m.End.TotalSeconds, count = m.Beats.Count }),
+                pickup = grid.Pickup is { } p ? new { start = p.Start.TotalSeconds, end = p.End.TotalSeconds, count = p.Beats.Count } : null,
+            };
+        }
+        catch (InvalidOperationException ex)
+        {
+            result = new { error = ex.Message };
+            failed++;
+        }
+        await File.WriteAllTextAsync(Path.Combine(args[3], Path.GetFileNameWithoutExtension(input) + ".grid.json"), JsonSerializer.Serialize(result));
+    }
+    log.Info($"Built {inputs.Length - failed} grids ({failed} without a pulse) into {args[3]}");
     return 0;
 }
 

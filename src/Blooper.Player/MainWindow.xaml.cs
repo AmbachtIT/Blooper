@@ -61,6 +61,7 @@ public partial class MainWindow : Window
     private readonly Stopwatch _clock = Stopwatch.StartNew();
     private readonly HashSet<int> _held = [];
     private MidiConnection? _midi;
+    private volatile MidiOutput? _midiOut;  // set: the keyboard plays through it instead of the SoundFont
     private KeyboardSynth? _synth;
     private string? _synthError;
     private double? _changeAt;
@@ -113,6 +114,8 @@ public partial class MainWindow : Window
         CompositionTarget.Rendering += OnFrame;
         if (!NoMidi && _settings.MidiDevice is { } device && MidiConnection.InputNames().Contains(device))
             Loaded += (_, _) => ConnectMidi(device, quiet: true);
+        if (!NoMidi && _settings.MidiOutput is { } output && MidiOutput.Names().Contains(output))
+            Loaded += (_, _) => ConnectOutput(output, quiet: true);
     }
 
     // ------------------------------------------------------------------ loading and saving
@@ -130,7 +133,7 @@ public partial class MainWindow : Window
             var progress = new Progress<string>(s => TitleText.Text = s);
             var song = await LoadedSong.LoadAsync(path, progress);
             _song = song;
-            _context = new GridContext { Song = song, Timeline = new BarTimeline(song.Manifest), View = song.Manifest };
+            _context = new GridContext { Song = song, Timeline = new BarTimeline(song.Manifest, song.Duration), View = song.Manifest };
             _open = null;
             ApplyTranspose();
             _engine = new PlaybackEngine(song, _context.Timeline);
@@ -221,6 +224,7 @@ public partial class MainWindow : Window
         _analysisCancel?.Cancel();
         _engine?.Dispose();
         _midi?.Dispose();
+        _midiOut?.Dispose();
         _synth?.Dispose();
     }
 
@@ -279,6 +283,7 @@ public partial class MainWindow : Window
         _context.Played.Clear();  // judged in the other frame
         _open = null;
         if (_synth is not null) _synth.Transpose = -_shift;
+        if (_midiOut is { } output) output.Transpose = -_shift;
         UpdateMidiStatus(null);
         InvalidateLanes();
     }
@@ -374,22 +379,94 @@ public partial class MainWindow : Window
 
     // ------------------------------------------------------------------ MIDI keyboard
 
+    /// <summary>
+    /// The MIDI menu: the input (the keyboard played along with) and the output it sounds through:
+    /// the player's own SoundFont, or a MIDI port (a synth, or a virtual port a software synth
+    /// listens to). A port can't be both: a loopback port as input and output would feed itself.
+    /// </summary>
     private void OnMidiButton(object sender, RoutedEventArgs e)
     {
         var menu = new ContextMenu { PlacementTarget = MidiButton, Placement = PlacementMode.Bottom };
-        var names = MidiConnection.InputNames();
-        if (names.Count == 0) menu.Items.Add(new MenuItem { Header = "No MIDI keyboard found", IsEnabled = false });
-        foreach (var name in names)
+        menu.Items.Add(new MenuItem { Header = "Input (keyboard)", IsEnabled = false, FontWeight = FontWeights.SemiBold });
+        var inputs = MidiConnection.InputNames();
+        if (inputs.Count == 0) menu.Items.Add(new MenuItem { Header = "No MIDI keyboard found", IsEnabled = false });
+        foreach (var name in inputs)
         {
-            var item = new MenuItem { Header = name, IsCheckable = true, IsChecked = _midi?.Name == name };
+            var item = new MenuItem { Header = name, IsCheckable = true, IsChecked = _midi?.Name == name, IsEnabled = _midiOut?.Name != name };
             item.Click += (_, _) => ConnectMidi(name, quiet: false);
             menu.Items.Add(item);
         }
-        menu.Items.Add(new Separator());
         var none = new MenuItem { Header = "None", IsCheckable = true, IsChecked = _midi is null };
         none.Click += (_, _) => DisconnectMidi();
         menu.Items.Add(none);
+
+        menu.Items.Add(new Separator());
+        menu.Items.Add(new MenuItem { Header = "Output (sound)", IsEnabled = false, FontWeight = FontWeights.SemiBold });
+        var own = new MenuItem { Header = "Player's own sound (SoundFont)", IsCheckable = true, IsChecked = _midiOut is null };
+        own.Click += (_, _) => DisconnectOutput();
+        menu.Items.Add(own);
+        foreach (var name in MidiOutput.Names())
+        {
+            var item = new MenuItem
+            {
+                Header = name, IsCheckable = true, IsChecked = _midiOut?.Name == name, IsEnabled = _midi?.Name != name,
+                ToolTip = "Play the keyboard through this port (moved back to the song's key when transposing)",
+            };
+            item.Click += (_, _) => ConnectOutput(name, quiet: false);
+            menu.Items.Add(item);
+        }
         menu.IsOpen = true;
+    }
+
+    private void ConnectOutput(string name, bool quiet)
+    {
+        if (_midiOut?.Name == name) return;
+        if (_midi?.Name == name) return;  // a loopback port would feed itself
+        MidiOutput output;
+        try
+        {
+            output = new MidiOutput(name) { Transpose = -_shift };
+        }
+        catch (Exception ex)
+        {
+            if (!quiet)
+                MessageBox.Show(this, $"Could not open {name}: {ex.Message}\n\nIs another program using it?", "MIDI",
+                    MessageBoxButton.OK, MessageBoxImage.Warning);
+            return;
+        }
+        var old = _midiOut;
+        _midiOut = output;
+        old?.Dispose();
+        _synth?.AllNotesOff();
+        _settings.MidiOutput = name;
+        _settings.Save();
+        UpdateMidiButton();
+    }
+
+    private void DisconnectOutput()
+    {
+        var old = _midiOut;
+        _midiOut = null;
+        old?.Dispose();
+        _settings.MidiOutput = null;
+        _settings.Save();
+        EnsureSynth();
+        UpdateMidiButton();
+    }
+
+    private void UpdateMidiButton()
+    {
+        var input = _midi?.Name;
+        var output = _midiOut?.Name;
+        MidiText.Text = (input, output) switch
+        {
+            (null, null) => "MIDI",
+            (_, null) => input!,
+            (null, _) => $"→ {output}",
+            _ => $"{input} → {output}",
+        };
+        MidiButton.ToolTip = (input is null ? "Choose a MIDI keyboard to play along with" : $"Playing along on {input}")
+                             + (output is null ? "" : $", sounding through {output}");
     }
 
     private void ConnectMidi(string name, bool quiet)
@@ -407,16 +484,19 @@ public partial class MainWindow : Window
                     MessageBoxButton.OK, MessageBoxImage.Warning);
             return;
         }
-        EnsureSynth();
+        if (_midiOut is null) EnsureSynth();
         _midi.Note += (note, velocity) =>
         {
-            _synth?.Note(note, velocity);  // straight from the MIDI thread: no wait for the UI
+            // straight from the MIDI thread: no wait for the UI
+            if (_midiOut is { } output) output.Note(note, velocity); else _synth?.Note(note, velocity);
             var at = _engine?.Position ?? 0;  // song time when the key moved
             Dispatcher.BeginInvoke(() => OnMidiNote(note, velocity, at));
         };
-        _midi.Control += (command, data1, data2) => _synth?.Control(command, data1, data2);
-        MidiText.Text = name;
-        MidiButton.ToolTip = $"Playing along on {name}";
+        _midi.Control += (command, data1, data2) =>
+        {
+            if (_midiOut is { } output) output.Control(command, data1, data2); else _synth?.Control(command, data1, data2);
+        };
+        UpdateMidiButton();
         _settings.MidiDevice = name;
         _settings.Save();
         if (_song is not null) BuildGrid(keepOffset: true);
@@ -644,10 +724,9 @@ public partial class MainWindow : Window
     private void DisconnectMidi()
     {
         CloseMidi();
-        MidiText.Text = "MIDI";
-        MidiButton.ToolTip = "Choose a MIDI keyboard to play along with";
         _settings.MidiDevice = null;
         _settings.Save();
+        UpdateMidiButton();
         if (_song is not null) BuildGrid(keepOffset: true);
     }
 
@@ -656,6 +735,7 @@ public partial class MainWindow : Window
         _midi?.Dispose();
         _midi = null;
         _synth?.AllNotesOff();
+        _midiOut?.AllNotesOff();
         _held.Clear();
         _changeAt = null;
         if (_open is not null && _engine is not null) _open.End = _engine.Position;
@@ -1008,7 +1088,7 @@ public partial class MainWindow : Window
             };
             var bars = new TextBlock
             {
-                Text = $"{t.Sections[section].Measures.Count}", Foreground = (Brush)FindResource("Dim"), FontSize = 11,
+                Text = $"{t.Sections[section].Measures.Count(m => !m.Pickup)}", Foreground = (Brush)FindResource("Dim"), FontSize = 11,
                 VerticalAlignment = VerticalAlignment.Center, Margin = new Thickness(6, 0, 0, 0), ToolTip = "bars",
             };
             var panel = new DockPanel { Margin = new Thickness(6, 0, 4, 0) };
@@ -1028,7 +1108,51 @@ public partial class MainWindow : Window
             ColumnHeaders.Children.Add(box);
             _headers.Add((section, box));
         }
+        if (t.HasIntro) AddEdgeHeader(IntroHeader, "Intro", t.Span(TimelinePart.Intro).Start);
+        if (t.HasOutro) AddEdgeHeader(OutroHeader, "Outro", t.Span(TimelinePart.Outro).Start);
         PositionHeaders();
+    }
+
+    // header ids of the intro and outro (sections have their index)
+    private const int IntroHeader = -1;
+    private const int OutroHeader = -2;
+
+    /// <summary>The header of the intro or outro: sound without a beat before the first bar or after the last, not a section.</summary>
+    private void AddEdgeHeader(int id, string text, double start)
+    {
+        var play = new Button { Padding = new Thickness(5, 2, 5, 2), Margin = new Thickness(0, 0, 6, 0), ToolTip = $"Play from the {text.ToLowerInvariant()}" };
+        play.Content = new TextBlock { Style = (Style)FindResource("Glyph"), Text = "\uE768", FontSize = 11 };
+        play.Click += (_, _) =>
+        {
+            if (_engine is null) return;
+            _engine.PlayFrom(start);
+            UpdatePlayGlyph();
+        };
+        var name = new TextBlock
+        {
+            Text = text, FontSize = 13, FontStyle = FontStyles.Italic, Foreground = (Brush)FindResource("Dim"),
+            VerticalAlignment = VerticalAlignment.Center, TextTrimming = TextTrimming.CharacterEllipsis,
+            ToolTip = "No beat was found here, so it has no bars",
+        };
+        var note = new TextBlock
+        {
+            Text = "no beat", Foreground = (Brush)FindResource("Dim"), FontSize = 11,
+            VerticalAlignment = VerticalAlignment.Center, Margin = new Thickness(6, 0, 0, 0),
+        };
+        var panel = new DockPanel { Margin = new Thickness(6, 0, 4, 0) };
+        DockPanel.SetDock(play, Dock.Left);
+        DockPanel.SetDock(note, Dock.Right);
+        panel.Children.Add(play);
+        panel.Children.Add(note);
+        panel.Children.Add(name);
+        var box = new Border
+        {
+            Child = panel, Height = 38, BorderBrush = new SolidColorBrush(Color.FromRgb(0x8A, 0x8F, 0x9C)),
+            BorderThickness = new Thickness(id == IntroHeader ? 0 : 2, 0, 0, 1),
+            Background = new SolidColorBrush(Color.FromRgb(0x25, 0x27, 0x2D)),
+        };
+        ColumnHeaders.Children.Add(box);
+        _headers.Add((id, box));
     }
 
     private void BeginRename(int section, DockPanel panel, TextBlock name)
@@ -1080,7 +1204,12 @@ public partial class MainWindow : Window
         if (_context is null) return;
         foreach (var (section, box) in _headers)
         {
-            var (x, width) = _context.Timeline.SectionBox(section);
+            var (x, width) = section switch
+            {
+                IntroHeader => _context.Timeline.IntroBox,
+                OutroHeader => _context.Timeline.OutroBox,
+                _ => _context.Timeline.SectionBox(section),
+            };
             var left = x - _context.Offset;
             Canvas.SetLeft(box, left);
             box.Width = Math.Max(0, width);
@@ -1282,11 +1411,20 @@ public partial class MainWindow : Window
         var t = _context!.Timeline;
         var bar = t.BarAt(position);
         if (bar < 0) { TimeSigText.Text = "-"; BarText.Text = ""; return; }
+        if (t.PartAt(position) is var part and not TimelinePart.Bars)
+        {
+            TimeSigText.Text = "-";
+            BarText.Text = part == TimelinePart.Intro ? "intro (no beat)" : "outro (no beat)";
+            return;
+        }
         var b = t.Bars[bar];
-        TimeSigText.Text = $"{b.Beats}/4";
+        // a pickup is not a bar of another meter: it shows the song's meter, and is bar 0 (the first whole bar is bar 1)
+        TimeSigText.Text = $"{(b.Pickup ? t.BeatsPerBar : b.Beats)}/4";
         var beat = b.End > b.Start ? Math.Clamp((int)((position - b.Start) / (b.End - b.Start) * b.Beats) + 1, 1, b.Beats) : 1;
+        if (b.Pickup) beat += t.BeatsPerBar - b.Beats;  // a one-beat pickup in 4/4 is beat 4
+        var number = t.Bars.Count > 0 && t.Bars[0].Pickup ? bar : bar + 1;
         var section = t.SectionAt(position);
-        BarText.Text = $"bar {bar + 1}.{beat}" + (section >= 0 ? $"  ·  {_song!.Manifest.Chapters[section].DisplayName}" : "");
+        BarText.Text = (b.Pickup ? $"pickup, beat {beat}" : $"bar {number}.{beat}") + (section >= 0 ? $"  ·  {_song!.Manifest.Chapters[section].DisplayName}" : "");
     }
 
     private static string Clock(double seconds, bool tenths)

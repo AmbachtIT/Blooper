@@ -7,6 +7,9 @@ namespace Blooper.Player;
 public sealed class PlayerSettings
 {
     public string? MidiDevice { get; set; }
+
+    /// <summary>The MIDI output the keyboard plays through (null: the player's own SoundFont).</summary>
+    public string? MidiOutput { get; set; }
     /// <summary>Open songs moved to C major / A minor (the last song was played there).</summary>
     public bool Transpose { get; set; }
 

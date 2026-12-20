@@ -105,7 +105,7 @@ public class MeasureDetectorTests
         var grid = MeasureDetector.BuildGrid(beats, downbeats, durationSeconds: 25);
 
         Assert.Equal(8, grid.FilledBeats);
-        Assert.Equal(2, grid.SplitBars);
+        Assert.Equal(2, grid.AddedDownbeats);
         Assert.Equal(12, grid.Measures.Count);
         Assert.All(grid.Measures, m => Assert.Equal(2.0, (m.End - m.Start).TotalSeconds, 6));
         Assert.All(grid.Measures, m => Assert.Equal(4, m.Beats.Count));
@@ -137,6 +137,75 @@ public class MeasureDetectorTests
         var grid = MeasureDetector.BuildGrid(beats, [0.0, 1.0, 3.0, 5.0, 7.0], durationSeconds: 10);
         Assert.Equal(TimeSpan.FromSeconds(1), grid.Measures[0].Start);
         Assert.All(grid.Measures, m => Assert.Equal(4, m.Beats.Count));
+        Assert.NotNull(grid.Pickup);
+        Assert.Equal(2, grid.Pickup!.Beats.Count);
+    }
+
+    [Fact]
+    public void KeepsTheBeatsBeforeTheFirstBarAsAPickup()
+    {
+        // a song that starts on beat 4: one beat at 0.5 s, then whole bars from 1.0 s
+        var beats = Range(0.5, 0.5, 17);
+        var grid = MeasureDetector.BuildGrid(beats, [1.0, 3.0, 5.0, 7.0], durationSeconds: 10);
+
+        var pickup = Assert.IsType<Blooper.Core.Measure>(grid.Pickup);
+        Assert.True(pickup.Pickup);
+        Assert.Equal(-1, pickup.Index);
+        Assert.Equal(TimeSpan.FromSeconds(0.5), pickup.Start);
+        Assert.Equal(TimeSpan.FromSeconds(1.0), pickup.End);
+        Assert.Single(pickup.Beats);
+        Assert.Equal(120.0, pickup.Bpm, 6);  // the song's tempo, not a change
+        Assert.Equal(TimeSpan.FromSeconds(1.0), grid.Measures[0].Start);
+        Assert.All(grid.Measures, m => Assert.Equal(4, m.Beats.Count));
+    }
+
+    [Fact]
+    public void HasNoPickupWhenTheSongStartsOnABar()
+    {
+        var grid = MeasureDetector.BuildGrid(Range(1.0, 0.5, 16), [1.0, 3.0, 5.0, 7.0], durationSeconds: 10);
+        Assert.Null(grid.Pickup);
+    }
+
+    [Fact]
+    public void ABeatLongBeforeTheFirstBarIsNoPickup()
+    {
+        // a stray beat in the noise 3 s before the music
+        var beats = new[] { 0.0 }.Concat(Range(3.0, 0.5, 16)).ToArray();
+        var grid = MeasureDetector.BuildGrid(beats, [3.0, 5.0, 7.0, 9.0], durationSeconds: 12);
+        Assert.Null(grid.Pickup);
+    }
+
+    [Fact]
+    public void BeatsTheTrackerIsUnsureOfAreNoPickup()
+    {
+        // two beats before the first bar: the first unsure (a chord ringing), the second sure (an upbeat)
+        var beats = Range(0.0, 0.5, 18);
+        var strengths = beats.Select(t => t < 0.25 ? 0.55 : 0.99).ToArray();
+
+        var grid = MeasureDetector.BuildGrid(beats, [1.0, 3.0, 5.0, 7.0], durationSeconds: 10, strengths);
+
+        Assert.Single(grid.Pickup!.Beats);
+        Assert.Equal(TimeSpan.FromSeconds(0.5), grid.Pickup.Start);
+        Assert.Null(MeasureDetector.BuildGrid(beats, [1.0, 3.0, 5.0, 7.0], 10, beats.Select(_ => 0.6).ToArray()).Pickup);
+    }
+
+    [Fact]
+    public void PutsThePickupInFrontOfTheFirstChapter()
+    {
+        var beats = Range(0.5, 0.5, 17);
+        var grid = MeasureDetector.BuildGrid(beats, [1.0, 3.0, 5.0, 7.0], durationSeconds: 10);
+        var chapters = new List<Blooper.Core.Chapter>
+        {
+            new(0, grid.Measures[0].Start, grid.Measures[1].End, 120, grid.Measures.Take(2).ToList(), []),
+            new(1, grid.Measures[2].Start, grid.Measures[3].End, 120, grid.Measures.Skip(2).ToList(), []),
+        };
+
+        var withPickup = grid.WithPickup(chapters);
+
+        Assert.Equal(TimeSpan.FromSeconds(0.5), withPickup[0].Start);
+        Assert.Equal(3, withPickup[0].Measures.Count);
+        Assert.True(withPickup[0].Measures[0].Pickup);
+        Assert.Same(chapters[1], withPickup[1]);
     }
 
     [Fact]
@@ -171,15 +240,108 @@ public class MeasureDetectorTests
     [Fact]
     public void KeepsAStretchInThreeFour()
     {
-        // 16 bars of 4, 8 bars of 3, 16 bars of 4
+        // 16 bars of 4, 32 bars of 3, 16 bars of 4
         var downIdx = Enumerable.Range(0, 16).Select(b => b * 4)
-            .Concat(Enumerable.Range(0, 8).Select(b => 64 + b * 3))
-            .Concat(Enumerable.Range(0, 17).Select(b => 88 + b * 4)).ToList();
+            .Concat(Enumerable.Range(0, 32).Select(b => 64 + b * 3))
+            .Concat(Enumerable.Range(0, 17).Select(b => 160 + b * 4)).ToList();
+        var beats = Range(0.0, 0.5, 225);
 
-        var kept = MeasureDetector.DropOffPhaseDownbeats(downIdx, 4, out var dropped);
+        var grid = MeasureDetector.BuildGrid(beats, downIdx.Select(i => i * 0.5).ToArray(), durationSeconds: 115);
 
-        Assert.Equal(0, dropped);
-        Assert.Equal(downIdx, kept);
+        Assert.Equal(0, grid.OffPhaseDownbeats);
+        Assert.Equal(32, grid.Measures.Count(m => m.Beats.Count == 3));
+    }
+
+    [Fact]
+    public void ReadsAShortStretchOfThreesAsTheSongsMeter()
+    {
+        // 16 bars of 4, 4 bars of 3, 16 bars of 4: too little evidence for a change of meter
+        // (changes are rare; a few bars of downbeats 3 apart are as often the tracker's slip)
+        var downIdx = Enumerable.Range(0, 16).Select(b => b * 4)
+            .Concat(Enumerable.Range(0, 4).Select(b => 64 + b * 3))
+            .Concat(Enumerable.Range(0, 17).Select(b => 76 + b * 4)).ToList();
+        var beats = Range(0.0, 0.5, 141);
+
+        var grid = MeasureDetector.BuildGrid(beats, downIdx.Select(i => i * 0.5).ToArray(), durationSeconds: 72);
+
+        Assert.DoesNotContain(grid.Measures, m => m.Beats.Count == 3);
+    }
+
+    [Fact]
+    public void IgnoresAFewDownbeatsOffTheBarStart()
+    {
+        // 4/4 for 32 bars, but in bars 12-15 the tracker put the downbeat on beat 3 (a shift by half
+        // a bar and back): that made a 2-beat bar and a 6-beat bar
+        var beats = Range(0.0, 0.5, 128);
+        var downbeats = Enumerable.Range(0, 32).Select(b => b is >= 12 and < 16 ? b * 2.0 + 1.0 : b * 2.0).ToArray();
+
+        var grid = MeasureDetector.BuildGrid(beats, downbeats, durationSeconds: 64);
+
+        Assert.All(grid.Measures, m => Assert.Equal(4, m.Beats.Count));
+        Assert.Equal(4, grid.OffPhaseDownbeats);
+    }
+
+    [Fact]
+    public void DoesNotTakeDenseDownbeatsForAnotherMeter()
+    {
+        // 4/4, but for 24 bars the tracker marks every beat as a downbeat (it does in busy passages):
+        // that fits bars of 3 better than bars of 4, yet no run of downbeats 3 beats apart backs a change
+        var beats = Range(0.0, 0.5, 160);
+        var downbeats = Enumerable.Range(0, 160).Where(i => i % 4 == 0 || i is >= 32 and < 128).Select(i => i * 0.5).ToArray();
+
+        var grid = MeasureDetector.BuildGrid(beats, downbeats, durationSeconds: 80);
+
+        Assert.All(grid.Measures, m => Assert.Equal(4, m.Beats.Count));
+    }
+
+    [Fact]
+    public void FoldsADoubleTimeStretch()
+    {
+        // 120 BPM; from 8 to 12 s the tracker followed eighth notes (beats 0.25 s apart), with its
+        // downbeats still every 2 s: that made bars of 8 short beats
+        var beats = Range(0.0, 0.5, 16).Concat(Range(8.0, 0.25, 16)).Concat(Range(12.0, 0.5, 16)).ToArray();
+        var downbeats = Range(0.0, 2.0, 10);
+
+        var grid = MeasureDetector.BuildGrid(beats, downbeats, durationSeconds: 20);
+
+        Assert.Equal(8, grid.FoldedBeats);
+        Assert.All(grid.Measures, m => Assert.Equal(4, m.Beats.Count));
+        Assert.All(grid.Measures, m => Assert.Equal(120.0, m.Bpm, 6));
+    }
+
+    [Fact]
+    public void FoldsASongTrackedAtDoubleTimeThroughout()
+    {
+        // the tracker followed eighth notes all song long (0.25 s), downbeats every 2 s: 8 per bar
+        var beats = Range(0.0, 0.25, 64);
+        var grid = MeasureDetector.BuildGrid(beats, Range(0.0, 2.0, 8), durationSeconds: 17);
+
+        Assert.Equal(4, grid.BeatsPerMeasure);
+        Assert.Equal(120.0, grid.Bpm, 6);
+    }
+
+    [Fact]
+    public void KeepsARealTempoChange()
+    {
+        // 120 BPM, then 100 BPM: not double time
+        var beats = Range(0.0, 0.5, 32).Concat(Range(16.0, 0.6, 32)).ToArray();
+        var grid = MeasureDetector.BuildGrid(beats, beats.Where((_, i) => i % 4 == 0).ToArray(), durationSeconds: 36);
+
+        Assert.Equal(0, grid.FoldedBeats);
+        Assert.Contains(grid.Measures, m => Math.Abs(m.Bpm - 100) < 1e-6);
+    }
+
+    [Fact]
+    public void MovesAStretchTrackedOnTheOffBeatBackOntoTheBeat()
+    {
+        // 120 BPM; beats 8-15 came half a beat early (the tracker followed the off-beat), leaving a gap
+        // of half a beat before them and one and a half after
+        var beats = Range(0.0, 0.5, 32).Select((t, i) => i is >= 8 and < 16 ? t - 0.25 : t).ToArray();
+
+        var realigned = MeasureDetector.RealignOffBeatStretches(beats, out var moved);
+
+        Assert.Equal(8, moved);
+        Assert.Equal(Range(0.0, 0.5, 32), realigned);
     }
 
     [Fact]

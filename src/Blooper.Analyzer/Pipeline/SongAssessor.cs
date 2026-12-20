@@ -53,7 +53,7 @@ public static class SongAssessor
         // Structure: distinct section types 2 -> 0, 7 -> 1; chapters 4 -> 0, 12 -> 1;
         // share of chapters that aren't whole 4-bar phrases 0 -> 0, 1 -> 1.
         var distinct = chapters.Select(c => c.Label).Distinct().Count();
-        var irregular = chapters.Count == 0 ? 0 : chapters.Count(c => c.Measures.Count % 4 != 0) / (double)chapters.Count;
+        var irregular = chapters.Count == 0 ? 0 : chapters.Count(c => c.Measures.Count(m => !m.Pickup) % 4 != 0) / (double)chapters.Count;
         metrics["distinct_sections"] = distinct;
         metrics["chapters"] = chapters.Count;
         metrics["irregular_chapter_share"] = irregular;

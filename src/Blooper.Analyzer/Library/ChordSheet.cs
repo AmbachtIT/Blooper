@@ -290,9 +290,14 @@ public static class ChordSheet
         foreach (var chapter in manifest.Chapters)
         {
             Add(SheetLineKind.Blank, "");
+            var wholeBars = chapter.Measures.Where(m => !m.Pickup).ToList();
             Add(SheetLineKind.Section, string.Create(CultureInfo.InvariantCulture,
-                $"[{chapter.DisplayName}] {Time(chapter.Start)}  ({chapter.Measures.Count} bars, {chapter.Bpm:F0} BPM)"));
-            foreach (var row in chapter.Measures.Chunk(BarsPerRow))
+                $"[{chapter.DisplayName}] {Time(chapter.Start)}  ({wholeBars.Count} bars, {chapter.Bpm:F0} BPM)"));
+            // a pickup (upbeat) gets a row of its own, so the rows of whole bars stay on the phrases
+            if (chapter.Measures.FirstOrDefault(m => m.Pickup) is { } pickup)
+                Add(SheetLineKind.Bars, "| " + BarCell(manifest.Chords(chapter), pickup).PadRight(8) +
+                    $" |  pickup, {pickup.Beats.Count} beat{(pickup.Beats.Count > 1 ? "s" : "")}");
+            foreach (var row in wholeBars.Chunk(BarsPerRow))
                 Add(SheetLineKind.Bars, "| " + string.Join(" | ", row.Select(m => BarCell(manifest.Chords(chapter), m).PadRight(8))) + " |");
 
             var first = chapter == manifest.Chapters[0];
