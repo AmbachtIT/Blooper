@@ -21,9 +21,16 @@ public sealed record Chapter(
     /// <summary>A name the user gave the section ("Chorus", "Bridge"); null if none.</summary>
     public string? Name { get; init; }
 
-    /// <summary>The name to show: <see cref="Name"/> if set, else <see cref="Label"/>.</summary>
+    /// <summary>
+    /// The name the analyzer gave the section ("Intro", "Verse 1", "Chorus 2", "Bridge"; see SectionNamer),
+    /// from its lyrics, its place in the song and its repeats; null if none. A <see cref="Name"/> wins over it.
+    /// </summary>
+    public string? AutoName { get; init; }
+
+    /// <summary>The name to show: <see cref="Name"/> if set, else <see cref="AutoName"/>, else <see cref="Label"/>.</summary>
     [JsonIgnore]
-    public string DisplayName => string.IsNullOrWhiteSpace(Name) ? Label : Name.Trim();
+    public string DisplayName => !string.IsNullOrWhiteSpace(Name) ? Name.Trim()
+        : !string.IsNullOrWhiteSpace(AutoName) ? AutoName : Label;
 
     public IReadOnlyList<ChordSpan> Chords { get; init; } = [];
 

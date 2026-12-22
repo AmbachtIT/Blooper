@@ -1218,7 +1218,9 @@ public partial class MainWindow : Window
     {
         var song = _song!;
         var chapters = song.Manifest.Chapters.ToList();
-        var name = string.IsNullOrWhiteSpace(text) || text.Trim() == chapters[section].Label ? null : text.Trim();
+        // the letter or the analyzer's name typed back is no name of the user's
+        var name = string.IsNullOrWhiteSpace(text) || text.Trim() == chapters[section].Label
+            || text.Trim() == chapters[section].AutoName ? null : text.Trim();
         if (chapters[section].Name == name) return;
         chapters[section] = chapters[section] with { Name = name };
         song.Manifest = song.Manifest with { Chapters = chapters };

@@ -23,6 +23,7 @@ return command switch
     "unpack" => await RunUnpackAsync(args, log),
     "sounds" => await RunSoundsAsync(args, log),
     "riffs" => await RunRiffsAsync(args, log),
+    "sections" => await RunSectionsAsync(args, log),
     "grid" => await RunGridAsync(args, log),
     "import" => await RunImportAsync(args, log),
     "reanalyze" => await RunReanalyzeAsync(args, log),
@@ -205,7 +206,7 @@ static async Task<CatalogEntry> AnalyzeIntoFolderAsync(string source, string rel
             && await SongInfo.DecodeErrorsAsync(source) is { } decodeError)
             throw new InvalidOperationException(
                 $"source file damaged: decoded {decodedSeconds:F0} s of {claimed:F0} s ({decodeError})");
-        manifest = CarrySectionNames(manifest, earlier, log);
+        manifest = SectionNamer.Name(CarrySectionNames(manifest, earlier, log), title);
         var stems = await new SongExporter(log).ExportAsync(manifest, outDir, artist, title);
         await AddSoundsAsync(outDir, log);
         await SongBundle.EnsureInFolderAsync(outDir, artist, title, rel, md5, source, force: true);
@@ -565,6 +566,49 @@ static async Task<int> RunGridAsync(string[] args, IConsoleLogger log)
 }
 
 // riffs <song folder>: transcribe its stems (or use the notes in its analysis) and print the riffs; writes nothing
+// Shows (or with --write stores) the section names SectionNamer gives a song folder's or a bundle's sections.
+static async Task<int> RunSectionsAsync(string[] args, IConsoleLogger log)
+{
+    var path = args.Length >= 2 ? Path.GetFullPath(args[1]) : "";
+    var isBundle = File.Exists(path) && path.EndsWith(SongBundle.Extension, StringComparison.OrdinalIgnoreCase);
+    var analysis = Path.Combine(path, SongExporter.AnalysisFile);
+    if (!isBundle && !File.Exists(analysis))
+    {
+        log.Error("Usage: blooper sections <song folder|file.bloop> [--write]");
+        return 2;
+    }
+    var write = args.Contains("--write");
+    AnalysisManifest manifest;
+    string? title;
+    if (isBundle)
+    {
+        using var zip = System.IO.Compression.ZipFile.OpenRead(path);
+        title = SongBundle.ReadInfo(zip).Title;
+        manifest = await SongBundle.ReadAnalysisAsync(zip);
+    }
+    else
+    {
+        manifest = await ManifestWriter.ReadAsync(analysis);
+        title = null;
+        if (SongBundle.FindIn(path) is { } bundle)
+        {
+            using var zip = System.IO.Compression.ZipFile.OpenRead(bundle);
+            title = SongBundle.ReadInfo(zip).Title;
+        }
+    }
+    manifest = SectionNamer.Name(manifest, title);
+    foreach (var c in manifest.Chapters)
+    {
+        var words = string.Join(" / ", c.Lyrics.Select(l => l.Text));
+        log.Info($"{c.Start:m\\:ss}-{c.End:m\\:ss} {c.Label,-2} {c.AutoName,-14}{(c.Name is { } n ? $" (yours: {n})" : "")} " +
+                 (words.Length > 70 ? words[..70] + "…" : words));
+    }
+    if (!write) return 0;
+    if (isBundle) await SongBundle.SaveAnalysisAsync(path, manifest, path);
+    else await new ManifestWriter(log).WriteAsync(manifest, analysis);
+    return 0;
+}
+
 static async Task<int> RunRiffsAsync(string[] args, IConsoleLogger log)
 {
     if (args.Length < 2 || !File.Exists(Path.Combine(args[1], SongExporter.AnalysisFile)))
@@ -758,13 +802,13 @@ static AnalysisManifest WithLyrics(AnalysisManifest manifest, Lyrics? lyrics)
     {
         Lyrics = LyricsReader.ForChapter(lyrics, ch, isFirst: i == 0, isLast: i == manifest.Chapters.Count - 1),
     }).ToList();
-    return manifest with
+    return SectionNamer.Name(manifest with
     {
         Lyrics = lyrics,
         Chapters = chapters,
         Complexity = manifest.Complexity is { } c ? SongAssessor.WithLyrics(c, lyrics) : null,
         Confidence = manifest.Confidence is { } f ? SongAssessor.WithLyrics(f, lyrics) : null,
-    };
+    });
 }
 
 static void LogAssessment(AnalysisManifest manifest, IConsoleLogger log)
@@ -949,7 +993,7 @@ static async Task<int> RunRefreshAsync(string[] args, IConsoleLogger log)
 {
     if (args.Length < 2 || !Directory.Exists(args[1]))
     {
-        log.Error("Usage: blooper refresh <library output folder> [--library <dir>] [--reanalyze [--before <time>]] [--karaoke] [--chords] [--melody] [--notes] [--sounds] [--bundle] [--only <text>]");
+        log.Error("Usage: blooper refresh <library output folder> [--library <dir>] [--reanalyze [--before <time>]] [--karaoke] [--chords] [--melody] [--notes] [--sounds] [--names] [--bundle] [--only <text>]");
         return 2;
     }
     var output = Path.GetFullPath(args[1]);
@@ -961,6 +1005,7 @@ static async Task<int> RunRefreshAsync(string[] args, IConsoleLogger log)
     string? only = null;    // --only <text>: just the songs whose file name contains it
     var bundles = false;    // --bundle: also write <Artist> - <Title>.bloop where missing (always where it is out of date)
     var addSounds = false;  // --sounds: suggest SoundFont presets per section and stem where missing
+    var renameAll = false;  // --names: name the sections again for every song (else only where they have no names)
     var reanalyze = false;  // --reanalyze: analyze again from the exported stems (needs --library for the song files)
     DateTimeOffset? before = null; // --before <time>: only songs analyzed before then
     for (var i = 2; i < args.Length; i++)
@@ -984,6 +1029,7 @@ static async Task<int> RunRefreshAsync(string[] args, IConsoleLogger log)
         else if (args[i] == "--only" && i + 1 < args.Length) only = args[++i];
         else if (args[i] == "--bundle") bundles = true;
         else if (args[i] == "--sounds") addSounds = true;
+        else if (args[i] == "--names") renameAll = true;
     }
     if (reanalyze && library is null)
     {
@@ -1000,6 +1046,7 @@ static async Task<int> RunRefreshAsync(string[] args, IConsoleLogger log)
     var melodyCount = 0;
     var notesCount = 0;
     var soundCount = 0;
+    var namedCount = 0;
     var catalogChanged = false;
     var stopFile = Path.Combine(output, "STOP");
     foreach (var listed in catalog.Entries.Where(e => e.Status == "ok"
@@ -1103,6 +1150,16 @@ static async Task<int> RunRefreshAsync(string[] args, IConsoleLogger log)
                 log.Warn($"  sounds not matched for {entry.FileName}: {e.Message}");
             }
         }
+        if (renameAll || manifest.Chapters.All(c => c.AutoName is null))
+        {
+            var named = SectionNamer.Name(manifest, title);
+            if (!named.Chapters.Select(c => c.AutoName).SequenceEqual(manifest.Chapters.Select(c => c.AutoName)))
+            {
+                manifest = named;
+                await new ManifestWriter(log).WriteAsync(manifest, analysis);
+                namedCount++;
+            }
+        }
         SongExporter.WriteTabs(manifest, dir, artist, title);
         var karaoke = Path.Combine(dir, SongExporter.KaraokeFile);
         if (forceKaraoke || !File.Exists(karaoke))
@@ -1129,7 +1186,7 @@ static async Task<int> RunRefreshAsync(string[] args, IConsoleLogger log)
         if (!catalog.TrySaveWorkbook(out var error)) log.Warn($"could not write {Catalog.WorkbookFile}: {error}");
     }
     if (reanalyze && !catalog.TrySaveWorkbook(out var workbookError)) log.Warn($"could not write {Catalog.WorkbookFile}: {workbookError}");
-    log.Info($"Refreshed {count} songs ({reanalyzed} analyzed again; tabs.txt, tabs.pdf; {karaokeCount} karaoke.mp3 written; chords redone for {chordCount}; melody added to {melodyCount}; notes transcribed for {notesCount}; sounds matched for {soundCount}; {bundleCount} bundles packed).");
+    log.Info($"Refreshed {count} songs ({reanalyzed} analyzed again; tabs.txt, tabs.pdf; {karaokeCount} karaoke.mp3 written; chords redone for {chordCount}; melody added to {melodyCount}; notes transcribed for {notesCount}; sounds matched for {soundCount}; sections named in {namedCount}; {bundleCount} bundles packed).");
     return 0;
 }
 
@@ -1414,7 +1471,12 @@ static int PrintHelp()
                                                   karaoke.mp3 where missing (--karaoke: all). --library re-reads
                                                   artist and title. Not while a library run uses <out>.
                                                   --chords, --melody, --notes (instrument notes), --sounds: add
-                                                  or redo those where missing or older.
+                                                  or redo those where missing or older. Sections get names
+                                                  (Intro, Verse 1, Chorus 2, Bridge...) where they have none;
+                                                  --names: name them again for every song.
+          blooper sections <song folder|file.bloop> [--write]
+                                                  Show the section names the analyzer gives (from the lyrics,
+                                                  repeats and order); --write stores them.
           blooper pack <song folder> [--library <dir>] [--out <file>]
                                                   Bundle a song folder into one .bloop file (ZIP: bundle.json,
                                                   analysis.json, Opus stems, and with --library the
