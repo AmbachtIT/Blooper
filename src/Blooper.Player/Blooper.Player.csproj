@@ -8,7 +8,13 @@
     <Nullable>enable</Nullable>
     <AssemblyName>BlooperPlayer</AssemblyName>
     <RootNamespace>Blooper.Player</RootNamespace>
+    <!-- drawn by Assets\make_icon.py; also the icon of .bloop files (FileAssociation) -->
+    <ApplicationIcon>Assets\blooper.ico</ApplicationIcon>
   </PropertyGroup>
+
+  <ItemGroup>
+    <Resource Include="Assets\blooper.ico" />
+  </ItemGroup>
 
   <ItemGroup>
     <!-- MIT; audio output and Media Foundation decoding (FLAC on Windows 10+) -->

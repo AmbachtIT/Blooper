@@ -75,6 +75,7 @@ public partial class App : Application
             return;
         }
         window.Show();
+        FileAssociation.Register();
         if (args.Length >= 1 && File.Exists(args[0]))
         {
             await window.OpenAsync(args[0]);  // a .bloop, or a song to analyze first
