@@ -57,7 +57,8 @@ public static class ChordDetector
     public static ChordAnalysis Analyze(
         BeatFeatures features,
         double changePenalty = DefaultChangePenalty,
-        double silenceDb = DefaultSilenceDb)
+        double silenceDb = DefaultSilenceDb,
+        IReadOnlySet<int>? strongBeats = null)
     {
         var n = features.Count;
         if (n == 0) return new ChordAnalysis([], [], []);
@@ -83,6 +84,10 @@ public static class ChordDetector
         }
 
         var path = Viterbi(emission, changePenalty);
+        if (strongBeats is not null && features.ChordChromaHalf.Count == 2 * n)
+            DelayPushedChords(path, strongBeats, noChord, (beat, s) =>
+                Cosine(features.ChordChromaHalf[2 * beat], Templates[s].Template)
+                + (features.BassChromaHalf.Count == 2 * n ? BassRootWeight * features.BassChromaHalf[2 * beat][Roots[s]] : 0));
         if (features.UpperChroma.Count == n) ThirdsFromUpper(path, features.UpperChroma, noChord);
 
         var labels = path.Select(s => s == noChord ? NoChord : Templates[s].Label).ToArray();
@@ -101,6 +106,47 @@ public static class ChordDetector
             startBeat = i;
         }
         return new ChordAnalysis(spans, labels, fit);
+    }
+
+    // A chord change on the beat before a strong beat moves to that strong beat unless the new chord fits
+    // the first half of its beat better than the old one by at least this much.
+    public const double PushedChordMargin = 0.1;
+
+    /// <summary>
+    /// The beats chords usually change on, as indexes into the features' beats: the first of every bar,
+    /// and the third of a bar of four. Pickups have none.
+    /// </summary>
+    public static IReadOnlySet<int> StrongBeats(BeatFeatures features, IEnumerable<Measure> measures)
+    {
+        var strong = new HashSet<int>();
+        foreach (var measure in measures.Where(m => !m.Pickup))
+        {
+            var beats = MeasureFingerprinter.BeatIndices(features, measure).ToList();
+            if (beats.Count > 0) strong.Add(beats[0]);
+            if (beats.Count == 4) strong.Add(beats[2]);
+        }
+        return strong;
+    }
+
+    /// <summary>
+    /// Pushed chords: players often strike a chord on the "and" before the bar and let it ring into it. It
+    /// fills half of the beat before, enough to win that whole beat, which put chords a beat early (against
+    /// chords corrected by hand: 32 early, 1 late). So a change on the beat before a strong beat moves to
+    /// the strong beat, unless the first half of its own beat is already clearly the new chord
+    /// (<paramref name="firstHalf"/>: how well a chord fits the first half of a beat). Only chords that last
+    /// into the strong beat move; a change on a strong beat stays.
+    /// </summary>
+    internal static void DelayPushedChords(int[] path, IReadOnlySet<int> strongBeats, int noChord, Func<int, int, double> firstHalf)
+    {
+        var before = path[0];  // the chord on the beat before, as detected (not as moved)
+        for (var i = 1; i < path.Length - 1; i++)
+        {
+            var (old, now) = (before, path[i]);
+            before = now;
+            if (now == old || path[i + 1] != now || old == noChord || now == noChord) continue;
+            if (!strongBeats.Contains(i + 1) || strongBeats.Contains(i)) continue;
+            if (firstHalf(i, now) - firstHalf(i, old) < PushedChordMargin) path[i] = old;
+        }
     }
 
     /// <summary>

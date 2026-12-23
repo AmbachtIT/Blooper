@@ -6,7 +6,7 @@ public sealed record AnalysisManifest(
     string AnalyzerVersion,
     IReadOnlyList<Chapter> Chapters)
 {
-    public const string CurrentVersion = "0.9.0";
+    public const string CurrentVersion = "0.10.0";
     public IReadOnlyList<ScaleCandidate> Scales { get; init; } = [];
 
     /// <summary>Deviation of the song's tuning from A4 = 440 Hz, in cents.</summary>

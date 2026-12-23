@@ -36,6 +36,12 @@ public sealed record BeatFeatures(
     /// </summary>
     public IReadOnlyList<double[]> BassNotes { get; init; } = [];
 
+    /// <summary><see cref="ChordChroma"/> per half beat (two rows a beat). Empty before 0.10.</summary>
+    public IReadOnlyList<double[]> ChordChromaHalf { get; init; } = [];
+
+    /// <summary><see cref="BassChroma"/> per half beat (two rows a beat). Empty before 0.10.</summary>
+    public IReadOnlyList<double[]> BassChromaHalf { get; init; } = [];
+
     /// <summary>Upper-harmony stems for <see cref="ChordChroma"/>: the harmonic stems without bass.</summary>
     public static readonly string[] UpperStemNames = ["guitar", "piano", "other"];
 
@@ -85,6 +91,8 @@ public sealed record BeatFeatures(
             BassChroma = Rows(root, "bass_chroma"),
             UpperChroma = Rows(root, "upper_chroma"),
             BassNotes = Rows(root, "bass_notes"),
+            ChordChromaHalf = Rows(root, "chord_chroma_half"),
+            BassChromaHalf = Rows(root, "bass_chroma_half"),
         };
     }
 }
@@ -106,7 +114,8 @@ public sealed class FeatureExtractor
             && inputs.All(p => File.GetLastWriteTimeUtc(outputPath) >= File.GetLastWriteTimeUtc(p))
             && (await File.ReadAllTextAsync(outputPath, ct)) is var text
             && text.Contains("\"onsets16\"", StringComparison.Ordinal)
-            && text.Contains("\"bass_notes\"", StringComparison.Ordinal);
+            && text.Contains("\"bass_notes\"", StringComparison.Ordinal)
+            && (text.Contains("\"chord_chroma_half\"", StringComparison.Ordinal) || !text.Contains("\"chord_chroma\"", StringComparison.Ordinal));
 
         if (!cached)
         {

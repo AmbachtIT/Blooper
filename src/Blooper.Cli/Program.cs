@@ -441,7 +441,7 @@ static async Task<int> RunAnalyzeAsync(string[] args, IConsoleLogger log)
     var songScales = ScaleDetector.Analyze(features);
     log.Info($"  song scale: {FormatScales(songScales)} (tuning {tuningCents:+0;-0} cents)");
 
-    var chordAnalysis = ChordDetector.Analyze(features);
+    var chordAnalysis = ChordDetector.Analyze(features, strongBeats: ChordDetector.StrongBeats(features, grid.Measures));
     var chords = chordAnalysis.Spans;
     log.Info($"  chords: {chords.Count(c => c.Label != ChordDetector.NoChord)} chord spans");
     chords = await new ChordQualityRefiner(log).RefineAsync(chords,
@@ -1222,7 +1222,8 @@ static async Task<AnalysisManifest> RedoChordsAsync(AnalysisManifest manifest, s
         var beatsJson = Path.Combine(temp, "beats.json");
         await File.WriteAllTextAsync(beatsJson, JsonSerializer.Serialize(new { beats, downbeats = Array.Empty<double>() }));
         var features = await new FeatureExtractor(log).ExtractForChordsAsync(stems, beatsJson, Path.Combine(temp, "features.json"));
-        var chords = ChordDetector.AddBassNotes(await new ChordQualityRefiner(log).RefineAsync(ChordDetector.Analyze(features).Spans,
+        var strong = ChordDetector.StrongBeats(features, manifest.Chapters.SelectMany(c => c.Measures));
+        var chords = ChordDetector.AddBassNotes(await new ChordQualityRefiner(log).RefineAsync(ChordDetector.Analyze(features, strongBeats: strong).Spans,
             stems.Where(kv => !kv.Key.Equals("vocals", StringComparison.OrdinalIgnoreCase) && !StemSet.IsDrumPart(kv.Key))
                 .Select(kv => kv.Value).ToList(),
             temp), features);

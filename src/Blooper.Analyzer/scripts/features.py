@@ -11,6 +11,8 @@ period) this computes:
   - bass_notes: the bass stem's pitch classes from C2..B4 without compression, per beat
     summing to 1 (which note the bass plays: slash chords)
     (with --bass/--upper; see benchmarks/chords for how these were chosen)
+  - chord_chroma_half, bass_chroma_half: chord_chroma and bass_chroma per half beat (two rows a
+    beat): whether a chord starts on the beat or is pushed (played ahead of the next beat)
   - mfcc:   13 MFCCs of the full mix (timbre)
   - stem_rms_db: per-stem loudness in dB (which instruments are playing)
   - onsets16: per stem, 4 values per beat (one per 16th note): the strongest onset
@@ -81,11 +83,15 @@ CHORD_COMPRESS = 20.0  # log1p(c * x / max): loud notes don't drown out the rest
 
 
 def semitone_spectrum(y, tuning, beats):
-    """Beat-synchronous constant-Q magnitude in semitone bins (beats x 84)."""
+    """Constant-Q magnitude in semitone bins, per beat (beats x 84) and per half beat (2 beats x 84)."""
     c = np.abs(librosa.cqt(y, sr=SR, hop_length=HOP, fmin=CQT_FMIN, n_bins=N_SEMITONES * 3,
                            bins_per_octave=36, tuning=tuning))
     c = c.reshape(N_SEMITONES, 3, -1).max(axis=1)
-    return sync(c, beat_frames(beats, c.shape[1]), np.mean).T
+    beats = np.asarray(beats, dtype=float)
+    ends = np.append(beats[1:], beats[-1] + float(np.median(np.diff(beats))))
+    halves = np.append(np.column_stack([beats, (beats + ends) / 2]).ravel(), ends[-1])
+    half_frames = np.clip(librosa.time_to_frames(halves, sr=SR, hop_length=HOP), 0, c.shape[1])
+    return sync(c, beat_frames(beats, c.shape[1]), np.mean).T, sync(c, half_frames, np.mean).T
 
 
 def fold(spec, lo, hi):
@@ -105,15 +111,18 @@ def chord_features(upper_paths, bass_path, tuning, beats):
         upper = y if upper is None else upper[:len(y)] + y[:len(upper)]
     bass = load_mono(bass_path) if bass_path else None
     n = len(beats)
-    up = semitone_spectrum(upper, tuning, beats) if upper is not None else np.zeros((n, N_SEMITONES))
-    bs = semitone_spectrum(bass, tuning, beats) if bass is not None else np.zeros((n, N_SEMITONES))
+    silent = np.zeros((n, N_SEMITONES)), np.zeros((2 * n, N_SEMITONES))
+    up, up_half = semitone_spectrum(upper, tuning, beats) if upper is not None else silent
+    bs, bs_half = semitone_spectrum(bass, tuning, beats) if bass is not None else silent
     bass_chroma = fold(bs, 0, 48)  # C1..B4
     upper_chroma = fold(up, 12, 84)  # C2..B7 upper harmony
     chord_chroma = upper_chroma + bass_chroma  # plus the bass
     bass_dist = bass_chroma / (bass_chroma.sum(axis=1, keepdims=True) + 1e-12)
     notes = bs[:, 12:48].reshape(n, 3, 12).sum(axis=1)  # C2..B4: C1's long CQT window smears beats
     bass_notes = notes / (notes.sum(axis=1, keepdims=True) + 1e-12)
-    return chord_chroma, bass_dist, upper_chroma, bass_notes
+    bass_half = fold(bs_half, 0, 48)
+    half = fold(up_half, 12, 84) + bass_half, bass_half / (bass_half.sum(axis=1, keepdims=True) + 1e-12)
+    return chord_chroma, bass_dist, upper_chroma, bass_notes, half
 
 
 def main(argv):
@@ -161,11 +170,13 @@ def main(argv):
         "stem_rms_db": {},
     }
     if args.upper or args.bass:
-        chord_chroma, bass_chroma, upper_chroma, bass_notes = chord_features(args.upper, args.bass, tuning, beats)
+        chord_chroma, bass_chroma, upper_chroma, bass_notes, half = chord_features(args.upper, args.bass, tuning, beats)
         result["bass_notes"] = bass_notes.tolist()
         result["chord_chroma"] = chord_chroma.tolist()
         result["upper_chroma"] = upper_chroma.tolist()
         result["bass_chroma"] = bass_chroma.tolist()
+        result["chord_chroma_half"] = half[0].tolist()
+        result["bass_chroma_half"] = half[1].tolist()
     result["onsets16"] = {}
     for spec in args.stem:
         name, path = spec.split("=", 1)

@@ -135,3 +135,24 @@ chord with the same evidence as chord tones: majmin_inv Beatles 0.798 -> 0.788, 
 1.3% outside the chord, 5.7% inversions). Voicing inversions: unchanged, 2 marked in 27 songs; a
 looser test marked mostly an open low E ringing under A chords, which the reference rightly calls
 root position.
+
+## Pushed chords (0.10)
+
+Chords corrected by hand in the player moved a beat later 32 times and earlier once. Cause: a chord
+struck on the "and" before the bar fills half of the beat before, and wins that whole beat. (Not the
+cause: the CQT window, halving it changed nothing; the beat grid, drum hits are within 10 ms.)
+`ChordDetector.DelayPushedChords` moves a change on the beat before a strong beat (1, or 3 of four) to
+it, unless the first half of the change's own beat fits the new chord better by 0.1.
+
+Full C# pipeline (tags `halfbeat-before-*`, `halfbeat-after-*`); early/late: changes a beat off:
+
+| | root | majmin | majmin_inv | sevenths | early | late |
+|---|---|---|---|---|---|---|
+| Beatles (18 songs) 0.9 | 0.830 | 0.828 | 0.798 | 0.765 | 82 | 38 |
+| Beatles 0.10 | 0.838 | 0.834 | 0.805 | 0.772 | 32 | 39 |
+| Billboard (10 songs) 0.9 | 0.707 | 0.664 | 0.652 | 0.577 | 100 | 86 |
+| Billboard 0.10 | 0.714 | 0.670 | 0.658 | 0.581 | 77 | 66 |
+
+The margin was chosen on these same songs (0.05 to 0.2 score alike). Tried and not adopted: a Viterbi
+path over half beats (more changes a beat late), ignoring the end of each beat, and a lower change
+penalty on bar starts (both trade early for late).
