@@ -39,6 +39,9 @@ public sealed class GridContext
 
     /// <summary>Chords as Roman numerals instead of names.</summary>
     public bool RomanChords { get; set; }
+
+    /// <summary>Edit mode: chords can be dragged to another beat and changed (right mouse button).</summary>
+    public bool EditMode { get; set; }
 }
 
 /// <summary>
@@ -97,17 +100,80 @@ public sealed class LaneView : FrameworkElement
         => Stem is null ? [] : Context.Song.Manifest.Chapters[section].Sounds
             .Where(x => x.Stem.Equals(Stem.Name, StringComparison.OrdinalIgnoreCase)).ToList();
 
+    /// <summary>Edit mode: the chord starting at the first time (seconds) was dragged to start at the second (a beat).</summary>
+    public event Action<double, double>? ChordMoved;
+
+    /// <summary>The right mouse button on the chords at a song time (seconds), at a point of this lane.</summary>
+    public event Action<double, Point>? ChordMenu;
+
+    // edit mode: where each drawn chord's label is, to grab it; the chord being dragged and where to
+    private readonly List<(Rect Box, double Start)> _chordHits = [];
+    private (double Start, double To, ChordEditor.Run Before, ChordEditor.Run Run)? _drag;
+    private static readonly Pen DragTick = FrozenPen(Color.FromRgb(0xFF, 0xC8, 0x57), 3);
+    private static readonly Brush EditChip = Frozen(Color.FromArgb(0x50, 0x3D, 0x7B, 0xD9));
+
+    private bool Editing => Context.EditMode && Kind == LaneKind.Chords;
+
+    private double TimeAt(Point at) => Context.Timeline.XToTime(Context.Offset + at.X);
+
     protected override void OnMouseMove(MouseEventArgs e)
     {
         var at = e.GetPosition(this);
-        Cursor = _chips.Any(c => c.Box.Contains(at)) || _riffChips.Any(c => c.Box.Contains(at)) ? Cursors.Hand : null;
+        if (_drag is { } drag)
+        {
+            var to = ChordEditor.Clamp(Context.View, drag.Before, drag.Run,
+                ChordEditor.Snap(Context.View, TimeSpan.FromSeconds(TimeAt(at)))).TotalSeconds;
+            if (to != drag.To) { _drag = drag with { To = to }; InvalidateVisual(); }
+            return;
+        }
+        Cursor = Editing && _chordHits.Any(c => c.Box.Contains(at)) ? Cursors.SizeWE
+            : _chips.Any(c => c.Box.Contains(at)) || _riffChips.Any(c => c.Box.Contains(at)) ? Cursors.Hand : null;
     }
 
     public LaneView() => ClipToBounds = true;
 
+    protected override void OnMouseLeftButtonUp(MouseButtonEventArgs e)
+    {
+        if (_drag is not { } drag) return;
+        _drag = null;
+        ReleaseMouseCapture();
+        InvalidateVisual();
+        if (Math.Abs(drag.To - drag.Start) > 1e-3) ChordMoved?.Invoke(drag.Start, drag.To);
+        e.Handled = true;
+    }
+
+    protected override void OnLostMouseCapture(MouseEventArgs e)
+    {
+        if (_drag is null) return;
+        _drag = null;  // e.g. the window lost focus: the drag is off
+        InvalidateVisual();
+    }
+
+    protected override void OnMouseRightButtonUp(MouseButtonEventArgs e)
+    {
+        if (Kind != LaneKind.Chords) return;  // edit mode: the chord there; play mode: the bulk actions
+        var at = e.GetPosition(this);
+        ChordMenu?.Invoke(TimeAt(at), at);
+        e.Handled = true;
+    }
+
     protected override void OnMouseLeftButtonDown(MouseButtonEventArgs e)
     {
         var at = e.GetPosition(this);
+        if (Editing && _chordHits.Where(c => c.Box.Contains(at)).Select(c => (double?)c.Start).FirstOrDefault() is { } start)
+        {
+            // grab the chord change: it can move between the chord before's start and its own end
+            var runs = ChordEditor.Runs(Context.View);
+            var i = runs.ToList().FindIndex(r => Math.Abs(r.Start.TotalSeconds - start) < 0.005);
+            if (i > 0)
+            {
+                _drag = (start, start, runs[i - 1], runs[i]);
+                CaptureMouse();
+                InvalidateVisual();
+            }
+            e.Handled = true;
+            return;
+        }
         foreach (var (box, section) in _chips)
             if (box.Contains(at))
             {
@@ -357,15 +423,24 @@ public sealed class LaneView : FrameworkElement
             _chordsFor = Context.View;
         }
         var from = t.XToTime(Context.Offset - 200);
+        _chordHits.Clear();
         for (var i = FirstEndingAfter(_chords!, c => c.End, from); i < _chords!.Length; i++)
         {
             var (label, start, end) = _chords[i];
-            var x = t.TimeToX(start) - Context.Offset;
-            if (x > width) break;
+            var dragged = _drag is { } d && Math.Abs(d.Start - start) < 0.005;
+            // a dragged chord is drawn where it would start
+            var x = t.TimeToX(dragged ? _drag!.Value.To : start) - Context.Offset;
+            if (x > width && !dragged) break;
             var playing = Context.Position >= start && Context.Position < end;
             var name = ChordNameOf(label, key);
             var text = Text(name, UiBold, 15, playing, dpi);
-            dc.DrawLine(ChordTick, new Point(x + 1, 6), new Point(x + 1, height - 6));
+            var box = new Rect(x - 4, 4, Math.Max(text.Width + 14, 18), height - 8);
+            if (Context.EditMode)
+            {
+                dc.DrawRoundedRectangle(EditChip, null, box, 3, 3);
+                _chordHits.Add((box, start));
+            }
+            dc.DrawLine(dragged ? DragTick : ChordTick, new Point(x + 1, 6), new Point(x + 1, height - 6));
             DrawText(dc, text, new Point(x + 6, (height - text.Height) / 2));
         }
     }

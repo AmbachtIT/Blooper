@@ -31,6 +31,10 @@ public sealed record AnalysisManifest(
     /// <see cref="AnalyzerVersion"/> when only the chords were redone).</summary>
     public string? ChordsVersion { get; init; }
 
+    /// <summary>When the chords were last edited by hand (in the player's edit mode); null if never.
+    /// Analyzing the song again keeps edited chords instead of recognizing them anew.</summary>
+    public DateTimeOffset? ChordsEdited { get; init; }
+
     /// <summary>The sung melody, where it could be detected with confidence; null without vocals.</summary>
     public Melody? Melody { get; init; }
 

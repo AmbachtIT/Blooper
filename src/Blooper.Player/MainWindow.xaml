@@ -30,9 +30,13 @@
                     <Button Click="OnLoad" ToolTip="Load a .bloop file">
                         <StackPanel Orientation="Horizontal"><TextBlock Style="{StaticResource Glyph}" Text="&#xE8E5;" Margin="0,0,6,0" /><TextBlock Text="Load" /></StackPanel>
                     </Button>
-                    <Button x:Name="SaveButton" Click="OnSave" IsEnabled="False" ToolTip="Save the song (section names) to a .bloop file">
+                    <Button x:Name="SaveButton" Click="OnSave" IsEnabled="False" ToolTip="Save the song (section names, edited chords) to a .bloop file">
                         <StackPanel Orientation="Horizontal"><TextBlock Style="{StaticResource Glyph}" Text="&#xE74E;" Margin="0,0,6,0" /><TextBlock Text="Save" /></StackPanel>
                     </Button>
+                    <ToggleButton x:Name="EditButton" Checked="OnEditMode" Unchecked="OnEditMode" IsEnabled="False" Margin="8,0,2,0"
+                                  ToolTip="Edit mode: drag a chord to another beat, right-click a chord to change it (Ctrl+Z undoes). Click again to play.">
+                        <StackPanel Orientation="Horizontal"><TextBlock x:Name="EditGlyph" Style="{StaticResource Glyph}" Text="&#xE70F;" Margin="0,0,6,0" /><TextBlock x:Name="EditText" Text="Edit" /></StackPanel>
+                    </ToggleButton>
                 </StackPanel>
 
                 <StackPanel Grid.Column="2" Orientation="Horizontal" Margin="0,0,14,0" VerticalAlignment="Center">

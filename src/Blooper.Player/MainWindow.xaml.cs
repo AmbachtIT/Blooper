@@ -147,7 +147,9 @@ public partial class MainWindow : Window
             ApplyGains();  // drum parts start at 0: the full drum stem already holds them
             UpdateTitle();
             EmptyHint.Visibility = Visibility.Collapsed;
-            PlayButton.IsEnabled = StopButton.IsEnabled = SaveButton.IsEnabled = SpeedButton.IsEnabled = true;
+            PlayButton.IsEnabled = StopButton.IsEnabled = SaveButton.IsEnabled = SpeedButton.IsEnabled = EditButton.IsEnabled = true;
+            _context.EditMode = EditButton.IsChecked == true;
+            _undo.Clear();
             _lastPosition = _lastOffset = -1;
         }
         catch (Exception e)
@@ -191,7 +193,7 @@ public partial class MainWindow : Window
         if (dialog.ShowDialog(this) != true) return;
         try
         {
-            await SongBundle.SaveAnalysisAsync(_song.BundlePath, _song.Manifest, dialog.FileName);
+            await SaveAsync(dialog.FileName);
             _song.BundlePath = dialog.FileName;
             _dirty = false;
             UpdateTitle();
@@ -202,16 +204,37 @@ public partial class MainWindow : Window
         }
     }
 
+    /// <summary>
+    /// Saves the song's analysis into a bundle. A bundle saved over itself in a song folder (next to the
+    /// folder's analysis.json) updates that analysis.json first: refreshing the library repacks bundles from
+    /// it, and analyzing the song again keeps the names and edited chords it holds.
+    /// </summary>
+    private async Task SaveAsync(string target)
+    {
+        var song = _song!;
+        var folderAnalysis = Path.Combine(Path.GetDirectoryName(song.BundlePath)!, SongExporter.AnalysisFile);
+        if (string.Equals(Path.GetFullPath(target), Path.GetFullPath(song.BundlePath), StringComparison.OrdinalIgnoreCase)
+            && File.Exists(folderAnalysis))
+        {
+            var partial = folderAnalysis + ".partial";
+            await using (var stream = File.Create(partial))
+                await Blooper.Analyzer.Pipeline.ManifestWriter.SerializeAsync(song.Manifest, stream);
+            File.Move(partial, folderAnalysis, overwrite: true);
+        }
+        await SongBundle.SaveAnalysisAsync(song.BundlePath, song.Manifest, target);
+    }
+
     /// <summary>True when there are no unsaved changes, or the user saves or drops them.</summary>
     private bool ConfirmDiscard()
     {
         if (!_dirty || _song is null) return true;
-        var answer = MessageBox.Show(this, "The section names have changed. Save them first?", "Blooper Player",
+        var answer = MessageBox.Show(this, "The song has changed (section names or chords). Save it first?", "Blooper Player",
             MessageBoxButton.YesNoCancel, MessageBoxImage.Question);
         if (answer == MessageBoxResult.Cancel) return false;
         if (answer == MessageBoxResult.Yes)
         {
-            try { SongBundle.SaveAnalysisAsync(_song.BundlePath, _song.Manifest, _song.BundlePath).GetAwaiter().GetResult(); }
+            // on the thread pool: waiting here for awaits that resume on this thread would hang
+            try { Task.Run(() => SaveAsync(_song.BundlePath)).GetAwaiter().GetResult(); }
             catch (Exception ex) { MessageBox.Show(this, ex.Message, "Could not save"); return false; }
         }
         _dirty = false;
@@ -939,7 +962,7 @@ public partial class MainWindow : Window
             .ToList();
 
         if (song.Manifest.Lyrics?.IsTimed == true) AddRow("Lyrics", LaneKind.Lyrics, null, 46, null);
-        AddRow("Chords", LaneKind.Chords, null, 46, ChordModeButton());
+        AddRow("Chords", LaneKind.Chords, null, 46, ChordTrackButtons());
         _midiLane = null;
         _midiStatus = null;
         if (_midi is not null || _demoMidi)
@@ -981,6 +1004,11 @@ public partial class MainWindow : Window
             WaveBrush = new SolidColorBrush(stem is not null && StemColors.TryGetValue(stem.Name.ToLowerInvariant(), out var c) ? c : Color.FromRgb(0x9A, 0xA0, 0xAD)),
         };
         lane.Seek += OnLaneSeek;
+        if (kind == LaneKind.Chords)
+        {
+            lane.ChordMoved += OnChordMoved;
+            lane.ChordMenu += (time, at) => OnChordTrackMenu(lane, time, at);
+        }
         if (stem is not null) lane.SoundsClicked += (section, at) => ShowSuggestions(lane, section, at);
         if (stem is not null) lane.RiffClicked += section => PlayRiff(lane, section);
         Grid.SetRow(lane, row);
@@ -989,6 +1017,17 @@ public partial class MainWindow : Window
         _lanes.Add(lane);
 
         var header = new DockPanel { LastChildFill = true, Margin = new Thickness(10, 6, 8, 6) };
+        if (kind == LaneKind.Chords)
+        {
+            // the bulk actions (replace every chord of a name) on the track's header
+            header.Background = Brushes.Transparent;  // so all of it takes the click
+            header.ToolTip = "Right-click: replace chords in bulk";
+            header.MouseRightButtonUp += (_, e) =>
+            {
+                ShowBulkMenu(header, _engine is { } engine ? SectionAt(engine.Position) : null, e.GetPosition(header));
+                e.Handled = true;
+            };
+        }
         if (stem is not null && _song!.Manifest.Chapters.Any(c => c.Sounds.Any(x => x.Stem.Equals(stem.Name, StringComparison.OrdinalIgnoreCase))))
         {
             var follow = new ToggleButton
@@ -1040,6 +1079,111 @@ public partial class MainWindow : Window
         Grid.SetColumn(border, 0);
         LanesGrid.Children.Add(border);
         return lane;
+    }
+
+    // ------------------------------------------------------------------ chord playback
+
+    private ChordPlayer? _chordPlayer;
+
+    private ChordPattern CurrentChordPattern() => new(
+        Enum.TryParse<ChordStyle>(_settings.ChordStyle, out var style) ? style : ChordStyle.Block,
+        Math.Clamp(_settings.ChordOctave, ChordPattern.MinOctave, ChordPattern.MaxOctave),
+        _settings.ChordNotesPerBeat is 1 or 2 or 4 ? _settings.ChordNotesPerBeat : 2);
+
+    /// <summary>The chord track's header buttons: play the chords (on/off), how to play them, names or numerals.</summary>
+    private FrameworkElement ChordTrackButtons()
+    {
+        var play = new ToggleButton
+        {
+            Content = new TextBlock { Text = "\u266B", FontSize = 13 }, Style = (Style)FindResource("Small"),
+            Padding = new Thickness(6, 1, 6, 1), Margin = new Thickness(0, 0, 3, 0), IsChecked = _settings.PlayChords,
+            ToolTip = "Play the chords along with the song, to check them by ear (the keyboard's sound)",
+        };
+        play.Checked += (_, _) => { _settings.PlayChords = true; _settings.Save(); UpdateChordPlayback(tell: true); };
+        play.Unchecked += (_, _) => { _settings.PlayChords = false; _settings.Save(); UpdateChordPlayback(tell: false); };
+        if (_settings.PlayChords && !UpdateChordPlayback(tell: false)) play.IsChecked = false;
+        var pattern = new Button
+        {
+            Content = new TextBlock { Style = (Style)FindResource("Glyph"), Text = "\uE70D", FontSize = 10 },
+            Padding = new Thickness(4, 3, 4, 3), Margin = new Thickness(0, 0, 3, 0), Focusable = false,
+            ToolTip = "How the chords are played: held or as an arpeggio, and in which octave",
+        };
+        pattern.Click += (_, _) => ShowChordPatternMenu(pattern);
+        var panel = new StackPanel { Orientation = Orientation.Horizontal, VerticalAlignment = VerticalAlignment.Top };
+        panel.Children.Add(play);
+        panel.Children.Add(pattern);
+        panel.Children.Add(ChordModeButton());
+        _chordPlayButton = play;
+        return panel;
+    }
+
+    private ToggleButton? _chordPlayButton;
+
+    /// <summary>
+    /// Starts or stops playing the chords as the settings say, with the song's chords now (in its own key).
+    /// False when they cannot be heard (no keyboard sound); with <paramref name="tell"/> the user is told why.
+    /// </summary>
+    private bool UpdateChordPlayback(bool tell)
+    {
+        if (!_settings.PlayChords || _song is null || NoMidi)  // NoMidi: a snapshot, no sound
+        {
+            _chordPlayer?.Silence();
+            _chordPlayer = null;
+            return true;
+        }
+        EnsureSynth();
+        if (_synth is null)
+        {
+            if (tell)
+            {
+                MessageBox.Show(this, _settings.SoundOff
+                    ? "The chords play through the keyboard's sound, which is off: turn it on (the sound button on the MIDI row, or the MIDI menu) to hear them."
+                    : _synthError ?? "The keyboard sound is not available.", "Blooper Player");
+                _chordPlayButton!.IsChecked = false;
+            }
+            return false;
+        }
+        if (_chordPlayer?.Synth != _synth) { _chordPlayer?.Silence(); _chordPlayer = new ChordPlayer(_synth); }
+        _chordPlayer.SetNotes(CurrentChordPattern().Notes(_song.Manifest));
+        return true;
+    }
+
+    private void ShowChordPatternMenu(FrameworkElement target)
+    {
+        var menu = new ContextMenu { PlacementTarget = target, Placement = PlacementMode.Bottom };
+        var current = CurrentChordPattern();
+        void Set(Action change)
+        {
+            change();
+            _settings.Save();
+            UpdateChordPlayback(tell: false);
+        }
+        MenuItem Item(string header, bool on, Action change, bool enabled = true)
+        {
+            var item = new MenuItem { Header = header, IsCheckable = true, IsChecked = on, IsEnabled = enabled };
+            item.Click += (_, _) => Set(change);
+            return item;
+        }
+        menu.Items.Add(new MenuItem { Header = "Play the chords as", IsEnabled = false, FontWeight = FontWeights.SemiBold });
+        foreach (var (style, name) in new[]
+                 {
+                     (ChordStyle.Block, "A chord, held"), (ChordStyle.ArpeggioUp, "Arpeggio up"),
+                     (ChordStyle.ArpeggioDown, "Arpeggio down"), (ChordStyle.ArpeggioUpDown, "Arpeggio up and down"),
+                 })
+            menu.Items.Add(Item(name, current.Style == style, () => _settings.ChordStyle = style.ToString()));
+        menu.Items.Add(new Separator());
+        menu.Items.Add(new MenuItem { Header = "Arpeggio notes", IsEnabled = false, FontWeight = FontWeights.SemiBold });
+        foreach (var (per, name) in new[] { (1, "One a beat"), (2, "Two a beat (eighths)"), (4, "Four a beat (sixteenths)") })
+            menu.Items.Add(Item(name, current.NotesPerBeat == per, () => _settings.ChordNotesPerBeat = per, current.Style != ChordStyle.Block));
+        menu.Items.Add(new Separator());
+        menu.Items.Add(new MenuItem { Header = "Octave", IsEnabled = false, FontWeight = FontWeights.SemiBold });
+        for (var octave = ChordPattern.MaxOctave; octave >= ChordPattern.MinOctave; octave--)
+        {
+            var o = octave;
+            var name = o == 0 ? "As written (from C3)" : $"{(o > 0 ? "+" : "\u2212")}{Math.Abs(o)} octave{(Math.Abs(o) > 1 ? "s" : "")} {(o > 0 ? "up" : "down")}";
+            menu.Items.Add(Item(name, current.Octave == o, () => _settings.ChordOctave = o));
+        }
+        menu.IsOpen = true;
     }
 
     private FrameworkElement ChordModeButton()
@@ -1355,6 +1499,196 @@ public partial class MainWindow : Window
 
     private void OnLaneSeek(double time) => _engine?.Seek(time);
 
+    // ------------------------------------------------------------------ editing
+
+    // the song's analysis before each edit, latest last (Ctrl+Z)
+    private readonly Stack<AnalysisManifest> _undo = new();
+
+    private void OnEditMode(object sender, RoutedEventArgs e)
+    {
+        var on = EditButton.IsChecked == true;
+        EditText.Text = on ? "Editing" : "Edit";
+        if (_context is null) return;
+        _context.EditMode = on;
+        InvalidateLanes();
+    }
+
+    /// <summary>Applies an edit to the song's analysis (unless it changes nothing), remembering the one before for undo.</summary>
+    private void Edit(Func<AnalysisManifest, AnalysisManifest> edit)
+    {
+        if (_song is null) return;
+        var before = _song.Manifest;
+        var after = edit(before);
+        if (ReferenceEquals(after, before)) return;
+        _undo.Push(before);
+        _song.Manifest = after;
+        AfterEdit();
+    }
+
+    private void Undo()
+    {
+        if (_song is null || _undo.Count == 0) return;
+        _song.Manifest = _undo.Pop();
+        AfterEdit();
+    }
+
+    private void AfterEdit()
+    {
+        _dirty = true;
+        UpdateTitle();
+        // the chords as shown (moved to the chosen key), without touching the rest of the transpose state
+        _context!.View = _shift == 0 ? _song!.Manifest : ChordSheet.Transpose(_song!.Manifest, _shift);
+        InvalidateLanes();
+        if (_chordPlayer is not null) UpdateChordPlayback(tell: false);  // play the edited chords
+    }
+
+    private void OnChordMoved(double start, double to)
+        => Edit(m => ChordEditor.MoveChange(m, TimeSpan.FromSeconds(start), TimeSpan.FromSeconds(to)));
+
+    /// <summary>
+    /// The right mouse button on the chord track. In edit mode on a chord: change that chord, or replace
+    /// every chord like it; otherwise (play mode) the bulk actions.
+    /// </summary>
+    private void OnChordTrackMenu(LaneView lane, double time, Point at)
+    {
+        if (_context is null) return;
+        if (_context.EditMode && ChordEditor.RunAt(_context.View, TimeSpan.FromSeconds(time)) is { } run)
+            ShowChordMenu(lane, run, time, at);
+        else ShowBulkMenu(lane, SectionAt(time), at);
+    }
+
+    private int? SectionAt(double time)
+    {
+        var i = _context!.View.Chapters.ToList().FindIndex(c => c.Start.TotalSeconds <= time && time < c.End.TotalSeconds);
+        return i < 0 ? null : i;
+    }
+
+    private string ChordMenuName(string label)
+        => label == "N" ? "no chord" : ChordSheet.ChordName(label, _context!.View.Scales.FirstOrDefault()?.Scale, false);
+
+    /// <summary>
+    /// Adds the chords one can choose to <paramref name="parent"/>: the key's own chords, the same root as
+    /// <paramref name="current"/> in another quality, any root and quality, and no chord. Chords are offered
+    /// (and named) as shown, in the chosen key; <paramref name="choose"/> gets them in the song's key.
+    /// </summary>
+    private void AddChordChoices(ItemsControl parent, string current, Action<string> choose)
+    {
+        var key = _context!.View.Scales.FirstOrDefault()?.Scale;
+        MenuItem Choice(string label)
+        {
+            var item = new MenuItem { Header = ChordMenuName(label), IsCheckable = true, IsChecked = label == current };
+            if (key is not null && label != "N") item.InputGestureText = ChordSheet.ChordName(label, key, true);
+            item.Click += (_, _) => choose(ChordSheet.Transpose(label, -_shift));
+            return item;
+        }
+        void Caption(string text)
+        {
+            if (parent.Items.Count > 0) parent.Items.Add(new Separator());
+            parent.Items.Add(new MenuItem { Header = text, IsEnabled = false });
+        }
+        if (key is not null)
+        {
+            Caption($"In {ChordSheet.KeyName(_context.View)}");
+            foreach (var label in ChordEditor.Diatonic(key)) parent.Items.Add(Choice(label));
+        }
+        if (ChordLabel.RootOf(current) is { } root)
+        {
+            Caption($"On {ChordMenuName(ChordLabel.NoteNames[root.Root])}");
+            foreach (var quality in ChordEditor.Qualities) parent.Items.Add(Choice(ChordLabel.NoteNames[root.Root] + quality));
+        }
+        parent.Items.Add(new Separator());
+        var other = new MenuItem { Header = "Other chord" };
+        foreach (var note in ChordLabel.NoteNames)
+        {
+            var byRoot = new MenuItem { Header = ChordMenuName(note) };
+            foreach (var quality in ChordEditor.Qualities) byRoot.Items.Add(Choice(note + quality));
+            other.Items.Add(byRoot);
+        }
+        parent.Items.Add(other);
+        parent.Items.Add(Choice("N"));
+    }
+
+    private ContextMenu MenuAt(FrameworkElement target, Point at)
+        => new() { PlacementTarget = target, Placement = PlacementMode.Relative, HorizontalOffset = at.X, VerticalOffset = at.Y };
+
+    private static MenuItem Caption(string text) => new() { Header = text, IsEnabled = false, FontWeight = FontWeights.SemiBold };
+
+    private void AddUndo(ContextMenu menu)
+    {
+        if (_undo.Count == 0) return;
+        menu.Items.Add(new Separator());
+        var undo = new MenuItem { Header = "Undo", InputGestureText = "Ctrl+Z" };
+        undo.Click += (_, _) => Undo();
+        menu.Items.Add(undo);
+    }
+
+    /// <summary>Edit mode, the right mouse button on a chord: change it over its whole length, or every chord like it.</summary>
+    private void ShowChordMenu(LaneView lane, ChordEditor.Run run, double time, Point at)
+    {
+        var menu = MenuAt(lane, at);
+        var name = ChordMenuName(run.Label);
+        menu.Items.Add(Caption($"Change {name} at {(int)run.Start.TotalMinutes}:{run.Start.Seconds:00} to"));
+        menu.Items.Add(new Separator());
+        AddChordChoices(menu, run.Label, label => Edit(m => ChordEditor.Change(m, run.Start, label)));
+        if (run.Label != "N")
+        {
+            menu.Items.Add(new Separator());
+            AddReplaceAll(menu, run.Label, null, $"Replace every {name}");
+            if (SectionAt(time) is { } section)
+                AddReplaceAll(menu, run.Label, section, $"Replace every {name} in {_context!.View.Chapters[section].DisplayName}");
+        }
+        AddUndo(menu);
+        menu.IsOpen = true;
+    }
+
+    /// <summary>
+    /// Bulk actions on the chord track (its header, or the track in play mode): replace every chord of one
+    /// name with another, in the whole song or in one section. Chords change only in edit mode.
+    /// </summary>
+    private void ShowBulkMenu(FrameworkElement target, int? section, Point at)
+    {
+        if (_context is null) return;
+        var menu = MenuAt(target, at);
+        menu.Items.Add(Caption("Replace chords"));
+        if (!_context.EditMode)
+        {
+            var edit = new MenuItem { Header = "Switch to edit mode to change chords" };
+            edit.Click += (_, _) => EditButton.IsChecked = true;
+            menu.Items.Add(edit);
+        }
+        menu.Items.Add(new Separator());
+        var used = ChordEditor.Used(_context.View);
+        if (used.Count == 0) menu.Items.Add(new MenuItem { Header = "(no chords)", IsEnabled = false });
+        foreach (var (label, count) in used)
+            AddReplaceAll(menu, label, null, $"Every {ChordMenuName(label)}  ({count}×)");
+        if (section is { } s)
+        {
+            var sectionChords = ChordEditor.Used(_context.View, new HashSet<int> { s });
+            if (sectionChords.Count > 0)
+            {
+                var only = new MenuItem { Header = $"Only in {_context.View.Chapters[s].DisplayName}" };
+                foreach (var (label, count) in sectionChords)
+                    AddReplaceAll(only, label, s, $"Every {ChordMenuName(label)}  ({count}×)");
+                menu.Items.Add(new Separator());
+                menu.Items.Add(only);
+            }
+        }
+        AddUndo(menu);
+        menu.IsOpen = true;
+    }
+
+    /// <summary>A "replace every <paramref name="from"/> with ..." item (in one section, or the whole song when null).</summary>
+    private void AddReplaceAll(ItemsControl parent, string from, int? section, string header)
+    {
+        var item = new MenuItem { Header = header, IsEnabled = _context!.EditMode };
+        item.Items.Add(Caption($"{header} with"));
+        item.Items.Add(new Separator());
+        var songFrom = ChordSheet.Transpose(from, -_shift);
+        IReadOnlySet<int>? only = section is { } s ? new HashSet<int> { s } : null;
+        AddChordChoices(item, from, to => Edit(m => ChordEditor.ReplaceAll(m, songFrom, to, only)));
+        parent.Items.Add(item);
+    }
+
     private void OnLoopChanged(object sender, RoutedEventArgs e)
     {
         if (_engine is null || sender is not RadioButton { Tag: string tag }) return;
@@ -1366,6 +1700,11 @@ public partial class MainWindow : Window
         if (e.Key == Key.Space && Keyboard.FocusedElement is not TextBox)
         {
             TogglePlay();
+            e.Handled = true;
+        }
+        else if (e.Key == Key.Z && Keyboard.Modifiers == ModifierKeys.Control && Keyboard.FocusedElement is not TextBox && _undo.Count > 0)
+        {
+            Undo();
             e.Handled = true;
         }
         else if (e.Key is Key.OemOpenBrackets or Key.OemCloseBrackets && Keyboard.FocusedElement is not TextBox && _engine is not null)
@@ -1441,6 +1780,11 @@ public partial class MainWindow : Window
         var position = _engine.Position;
         _context.Position = position;
         FollowSections(position);
+        if (_chordPlayer is { } chords)
+        {
+            if (chords.Synth != _synth) UpdateChordPlayback(tell: false);  // the keyboard sound was switched or turned off
+            _chordPlayer?.Update(position, _engine.IsPlaying);
+        }
         var t = _context.Timeline;
         var x = t.TimeToX(position);
         var view = ViewportWidth;

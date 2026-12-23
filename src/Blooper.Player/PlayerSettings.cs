@@ -26,6 +26,12 @@ public sealed class PlayerSettings
     public double SoundVolume { get; set; } = 0.8;
     public bool SoundOff { get; set; }
 
+    /// <summary>The chord track plays the chords along with the song (ChordPlayer), and how.</summary>
+    public bool PlayChords { get; set; }
+    public string ChordStyle { get; set; } = nameof(Blooper.Analyzer.Library.ChordStyle.Block);
+    public int ChordOctave { get; set; }
+    public int ChordNotesPerBeat { get; set; } = 2;
+
     /// <summary>Where songs dropped on the player are analyzed into (&lt;Artist&gt;\&lt;Title&gt;, with their .bloop); default Documents\Blooper.</summary>
     public string? LibraryFolder { get; set; }
 

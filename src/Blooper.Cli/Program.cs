@@ -206,7 +206,7 @@ static async Task<CatalogEntry> AnalyzeIntoFolderAsync(string source, string rel
             && await SongInfo.DecodeErrorsAsync(source) is { } decodeError)
             throw new InvalidOperationException(
                 $"source file damaged: decoded {decodedSeconds:F0} s of {claimed:F0} s ({decodeError})");
-        manifest = SectionNamer.Name(CarrySectionNames(manifest, earlier, log), title);
+        manifest = SectionNamer.Name(CarryEditedChords(CarrySectionNames(manifest, earlier, log), earlier, log), title);
         var stems = await new SongExporter(log).ExportAsync(manifest, outDir, artist, title);
         await AddSoundsAsync(outDir, log);
         await SongBundle.EnsureInFolderAsync(outDir, artist, title, rel, md5, source, force: true);
@@ -236,6 +236,20 @@ static async Task<CatalogEntry> AnalyzeIntoFolderAsync(string source, string rel
         try { if (Directory.Exists(work)) Directory.Delete(work, recursive: true); }
         catch (IOException ex) { log.Warn($"  could not delete work folder {work}: {ex.Message}"); }
     }
+}
+
+// Chords edited by hand in the player stay as they were, at their times, cut to the new sections.
+static AnalysisManifest CarryEditedChords(AnalysisManifest manifest, AnalysisManifest? earlier, IConsoleLogger log)
+{
+    if (earlier?.ChordsEdited is null) return manifest;
+    var chords = earlier.Chapters.SelectMany(c => c.Chords).OrderBy(s => s.Start).ToList();
+    log.Info($"  chords edited by hand ({earlier.ChordsEdited:yyyy-MM-dd}): kept, not recognized again");
+    return manifest with
+    {
+        ChordsEdited = earlier.ChordsEdited,
+        ChordsVersion = earlier.ChordsVersion,
+        Chapters = manifest.Chapters.Select(c => c with { Chords = ChordDetector.Clip(chords, c.Start, c.End) }).ToList(),
+    };
 }
 
 // Section names given in the player go to the new section starting within a second of the named one.
@@ -1084,7 +1098,8 @@ static async Task<int> RunRefreshAsync(string[] args, IConsoleLogger log)
         var (artist, title) = library is not null && File.Exists(Path.Combine(library, entry.FileName))
             ? await SongInfo.ReadAsync(Path.Combine(library, entry.FileName), entry.FileName)
             : (entry.Artist, entry.Title);
-        if (redoChords && manifest.ChordsVersion != AnalysisManifest.CurrentVersion)
+        // chords edited by hand are not recognized again
+        if (redoChords && manifest.ChordsVersion != AnalysisManifest.CurrentVersion && manifest.ChordsEdited is null)
         {
             try
             {

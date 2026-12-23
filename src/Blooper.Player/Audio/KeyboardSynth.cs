@@ -34,6 +34,8 @@ public sealed class KeyboardSynth : ISampleProvider, IDisposable
     public const int OutputLatencyMs = 20;
     private const float MakeUpGain = 10;
     private const int Melodic = 0, Drums = 9;  // MIDI channels (drum kits play on channel 10)
+    private const int ChordChannel = 1;        // the chords played back (ChordPlayer), in the keyboard's melodic sound
+    private readonly HashSet<int> _chordKeys = [];
 
     private readonly Synthesizer _synth;
     private readonly ConcurrentQueue<(int Channel, int Command, int Data1, int Data2)> _queue = new();
@@ -87,7 +89,16 @@ public sealed class KeyboardSynth : ISampleProvider, IDisposable
         _channel = channel;
         _queue.Enqueue((channel, 0xB0, 0, preset.IsDrumKit ? 0 : preset.Bank));  // bank select (MSB)
         _queue.Enqueue((channel, 0xC0, preset.Program, 0));
+        if (preset.IsDrumKit) return;
+        _queue.Enqueue((ChordChannel, 0xB0, 0, preset.Bank));  // the chords sound like the keyboard (never as a drum kit)
+        _queue.Enqueue((ChordChannel, 0xC0, preset.Program, 0));
     }
+
+    /// <summary>A chord note played back (the key as it sounds: not transposed), on a channel of its own; velocity 0 ends it.</summary>
+    public void ChordNote(int key, int velocity) => _queue.Enqueue((-6, velocity > 0 ? 0x90 : 0x80, key, velocity));
+
+    /// <summary>Ends every chord note played back.</summary>
+    public void ChordNotesOff() => _queue.Enqueue((-7, 0, 0, 0));
 
     /// <summary>A key from the MIDI thread: velocity 0 is a key going up.</summary>
     public void Note(int key, int velocity) => _queue.Enqueue((-1, velocity > 0 ? 0x90 : 0x80, key, velocity));
@@ -196,6 +207,18 @@ public sealed class KeyboardSynth : ISampleProvider, IDisposable
             case -3:
                 _synth.NoteOffAll(immediate: false);
                 _sounding.Clear();
+                break;
+            case -6 when m.Command == 0x90:
+                _synth.NoteOn(ChordChannel, m.Data1, m.Data2);
+                _chordKeys.Add(m.Data1);
+                break;
+            case -6:
+                _synth.NoteOff(ChordChannel, m.Data1);
+                _chordKeys.Remove(m.Data1);
+                break;
+            case -7:
+                foreach (var key in _chordKeys) _synth.NoteOff(ChordChannel, key);
+                _chordKeys.Clear();
                 break;
             case -5:  // the notes PlayNotes started
                 foreach (var key in _riffKeys) _synth.NoteOff(_channel, key);

@@ -8,7 +8,7 @@ namespace Blooper.Player;
 /// <summary>
 /// BlooperPlayer [file.bloop] opens the player (with that song).
 /// BlooperPlayer --snapshot out.txt file.bloop 0 --scroll-bench times full-screen scrolling instead.
-/// BlooperPlayer --snapshot out.png file.bloop [seconds] renders the window with the song at that
+/// BlooperPlayer --snapshot out.png file.bloop [seconds] [--edit] renders the window (in edit mode) with the song at that
 /// position to a PNG and exits (to check the layout without a screen).
 /// </summary>
 public partial class App : Application
@@ -32,6 +32,7 @@ public partial class App : Application
             window.ShowInTaskbar = false;
             window.Show();
             await window.LoadAsync(args[2]);
+            if (flags.Contains("--edit")) window.EditButton.IsChecked = true;
             if (args.Length >= 4 && double.TryParse(args[3], System.Globalization.CultureInfo.InvariantCulture, out var at))
                 window.ShowPosition(at);
             if (flags.Contains("--demo-midi") && args.Length >= 4 && double.TryParse(args[3], System.Globalization.CultureInfo.InvariantCulture, out var from))
