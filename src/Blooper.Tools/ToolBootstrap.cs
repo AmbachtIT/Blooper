@@ -8,10 +8,12 @@ public sealed class ToolBootstrap
     // CUDA build of torch. The NVIDIA driver must support this CUDA version
     // (nvidia-smi shows the maximum). torchaudio/torchvision come from the same index.
     public const string TorchCudaIndex = "https://download.pytorch.org/whl/cu130";
-    public const string TorchCudaVersion = "2.14.1";
 
-    // beat_this is not on PyPI; the authors document installing from the archive.
-    public const string BeatThisPackage = "https://github.com/CPJKU/beat_this/archive/main.zip";
+    // beat_this is not on PyPI; the authors document installing from the archive. Pinned to a commit.
+    public const string BeatThisPackage = "https://github.com/CPJKU/beat_this/archive/b95c8ab0c58c2d9fcfd40508ae8dffbc05ac4f5c.zip";
+
+    /// <summary>pip, which installs the versions in python-constraints.txt.</summary>
+    public const string PipPackage = "pip==26.3.1";
 
     private static readonly string[] BasePackages =
     [
@@ -24,9 +26,9 @@ public sealed class ToolBootstrap
         "torchcrepe",
         // Sound matching: CLAP audio embeddings (stems vs SoundFont presets).
         "transformers",
-        // Instrument notes: basic-pitch's own dependency (basic-pitch itself goes in without its
-        // dependencies, see BasicPitchPackage).
-        "pretty_midi",
+        // Instrument notes: basic-pitch's own dependencies (basic-pitch itself goes in without them,
+        // see BasicPitchPackage).
+        "pretty_midi", "mir_eval",
         BeatThisPackage,
     ];
 
@@ -36,12 +38,12 @@ public sealed class ToolBootstrap
     public const string BasicPitchPackage = "basic-pitch==0.4.0";
 
     private static readonly string[] RequiredDistributions =
-        ["beat-this", "librosa", "soundfile", "audioread", "openai-whisper", "audio-separator", "torchcrepe", "transformers", "pretty_midi", "basic-pitch"];
+        ["beat-this", "librosa", "soundfile", "audioread", "openai-whisper", "audio-separator", "torchcrepe", "transformers", "pretty_midi", "mir_eval", "basic-pitch"];
 
     private const string ProbeScript = """
         import json, importlib.metadata as md
         out = {}
-        for dist in ["torch", "beat-this", "audio-separator", "librosa", "soundfile", "audioread", "openai-whisper", "torchcrepe", "transformers", "pretty_midi", "basic-pitch"]:
+        for dist in ["torch", "beat-this", "audio-separator", "librosa", "soundfile", "audioread", "openai-whisper", "torchcrepe", "transformers", "pretty_midi", "mir_eval", "basic-pitch"]:
             try: out[dist] = md.version(dist)
             except md.PackageNotFoundError: out[dist] = None
         try:
@@ -186,14 +188,14 @@ public sealed class ToolBootstrap
     /// <summary>uv (Astral, MIT/Apache-2.0): one exe that installs a standalone Python, for machines without one.</summary>
     public const string UvDownload = "https://github.com/astral-sh/uv/releases/latest/download/uv-x86_64-pc-windows-msvc.zip";
 
-    /// <summary>The Python version installed where there is none (the version Blooper's packages are tested with).</summary>
+    /// <summary>The Python version Blooper's packages are pinned for (python-constraints.txt); installed where it is not there.</summary>
     public const string PythonVersion = "3.13";
 
     /// <summary>The Python that creates Blooper's environment: "python" on PATH, or the full path of one installed with uv.</summary>
     private string _python = "python";
 
     /// <summary>
-    /// A Python (3.10-3.13) to create Blooper's environment with: the one on PATH, else a standalone
+    /// A Python 3.13 to create Blooper's environment with: the one on PATH, else a standalone
     /// Python installed with uv into Blooper's tools folder (no admin, not on PATH, nothing system-wide).
     /// </summary>
     public async Task<ToolReport> EnsurePythonAsync(CancellationToken ct = default)
@@ -231,7 +233,7 @@ public sealed class ToolBootstrap
     }
 
     private static bool IsSupported(string version)
-        => Version.TryParse(version.Replace("Python", "").Trim().Split(' ', '+')[0], out var v) && v.Major == 3 && v.Minor is >= 10 and <= 13;
+        => Version.TryParse(version.Replace("Python", "").Trim().Split(' ', '+')[0], out var v) && $"{v.Major}.{v.Minor}" == PythonVersion;
 
     /// <summary>python.exe of a Python uv installed into <paramref name="dir"/> (cpython-3.13.x-windows-x86_64-none\python.exe).</summary>
     private static string? FindInstalledPython(string dir)
@@ -252,7 +254,7 @@ public sealed class ToolBootstrap
             return new ToolReport("python env", ToolState.Missing, null,
                 $"`python -m venv` failed{(create is null ? "" : $" (exit {create.ExitCode})")}.");
 
-        await PipAsync(["install", "--upgrade", "pip"], ct);
+        await PipAsync(["install", PipPackage], ct);
         return new ToolReport("python env", ToolState.Installed, null, PythonEnvironment.VenvDir);
     }
 
@@ -262,12 +264,13 @@ public sealed class ToolBootstrap
         var before = await ProbePackagesAsync(ct);
         var installedSomething = false;
 
+        var constraints = await WriteConstraintsAsync(ct);
         var missingBase = before is null || RequiredDistributions.Any(d => before.Version(d) is null);
         if (missingBase)
         {
             _log.Info("Installing Python packages (beat_this, audio-separator, librosa, whisper). This can take a few minutes…");
             var separatorPackage = hasGpu ? "audio-separator[gpu]" : "audio-separator[cpu]";
-            if (!await PipAsync(["install", .. BasePackages, separatorPackage], ct))
+            if (!await PipAsync(["install", "-c", constraints, .. BasePackages, separatorPackage], ct))
                 return [new ToolReport("python packages", ToolState.Missing, null, "pip install failed. See output above.")];
             if (!await PipAsync(["install", "--no-deps", BasicPitchPackage], ct))
                 _log.Warn("Installing basic-pitch failed: instrument notes are not transcribed.");
@@ -279,10 +282,10 @@ public sealed class ToolBootstrap
         var probe = await ProbePackagesAsync(ct);
         if (hasGpu && probe is not null && !probe.Cuda)
         {
-            _log.Info($"Installing CUDA build of torch {TorchCudaVersion} (large download)…");
+            _log.Info("Installing CUDA build of torch (large download)…");
             if (!await PipAsync(
-                    ["install", "--upgrade", "--force-reinstall", "--no-deps",
-                     $"torch=={TorchCudaVersion}", "torchaudio", "torchvision",
+                    ["install", "--upgrade", "--force-reinstall", "--no-deps", "-c", constraints,
+                     "torch", "torchaudio", "torchvision",
                      "--index-url", TorchCudaIndex], ct))
                 _log.Warn("Installing CUDA torch failed; continuing on CPU.");
             installedSomething = true;
@@ -304,6 +307,17 @@ public sealed class ToolBootstrap
 
         return [torch, Package("beat_this", "beat-this"), Package("audio-separator", "audio-separator"),
             Package("librosa", "librosa"), Package("whisper", "openai-whisper"), Package("basic-pitch", "basic-pitch")];
+    }
+
+    /// <summary>The pinned package versions (embedded python-constraints.txt) as a file pip can read.</summary>
+    private static async Task<string> WriteConstraintsAsync(CancellationToken ct)
+    {
+        var path = Path.Combine(PythonEnvironment.Root, "python-constraints.txt");
+        Directory.CreateDirectory(PythonEnvironment.Root);
+        await using var resource = typeof(ToolBootstrap).Assembly.GetManifestResourceStream("python-constraints.txt")!;
+        await using var file = File.Create(path);
+        await resource.CopyToAsync(file, ct);
+        return path;
     }
 
     private sealed record PackageProbe(Dictionary<string, JsonElement> Raw)

@@ -5,7 +5,7 @@ using System.Text;
 namespace Blooper.Player.Analysis;
 
 /// <summary>
-/// Runs the analyzer that ships with the player (Blooper.Cli.exe next to BlooperPlayer.exe) on a
+/// Runs the analyzer that is part of the player (its own exe, started again with <c>--analyzer</c>) on a
 /// song file: <c>import &lt;file&gt; --out &lt;library&gt;</c>. It installs what it needs on first use
 /// (a Python environment with a CUDA build of torch when there is an NVIDIA GPU, the models), so
 /// the first song takes much longer. Steps are reported in plain words as the analyzer logs them.
@@ -17,16 +17,8 @@ public sealed class AnalyzerRun
 
     public static bool IsAudio(string path) => AudioExtensions.Contains(Path.GetExtension(path).ToLowerInvariant());
 
-    /// <summary>The analyzer next to the player, or the one the library batch uses.</summary>
-    public static string? FindAnalyzer()
-    {
-        var local = Path.Combine(AppContext.BaseDirectory, "Blooper.Cli.exe");
-        if (File.Exists(local)) return local;
-        var home = Environment.GetEnvironmentVariable("BLOOPER_HOME")
-                   ?? Path.Combine(Environment.GetFolderPath(Environment.SpecialFolder.UserProfile), ".blooper");
-        var app = Path.Combine(home, "app", "Blooper.Cli.exe");
-        return File.Exists(app) ? app : null;
-    }
+    /// <summary>First argument that makes the player's exe the analyzer (see <see cref="Program"/>).</summary>
+    public const string AnalyzerFlag = "--analyzer";
 
     private readonly StringBuilder _errors = new();
 
@@ -36,14 +28,14 @@ public sealed class AnalyzerRun
     /// <summary>Analyzes <paramref name="song"/> into <paramref name="library"/> and returns the bundle to open.</summary>
     public async Task<string> RunAsync(string song, string library, CancellationToken ct)
     {
-        var exe = FindAnalyzer() ?? throw new InvalidOperationException("The analyzer (Blooper.Cli.exe) is missing next to the player.");
+        var exe = Environment.ProcessPath ?? throw new InvalidOperationException("Could not find the player's own exe to run the analyzer.");
         var start = new ProcessStartInfo(exe)
         {
             UseShellExecute = false, CreateNoWindow = true,
             RedirectStandardOutput = true, RedirectStandardError = true,
             StandardOutputEncoding = Encoding.UTF8, StandardErrorEncoding = Encoding.UTF8,
         };
-        foreach (var arg in new[] { "import", song, "--out", library }) start.ArgumentList.Add(arg);
+        foreach (var arg in new[] { AnalyzerFlag, "import", song, "--out", library }) start.ArgumentList.Add(arg);
         using var process = Process.Start(start) ?? throw new InvalidOperationException("Could not start the analyzer.");
         string? bundle = null;
         var output = Task.Run(async () =>

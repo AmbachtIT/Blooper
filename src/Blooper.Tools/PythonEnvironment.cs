@@ -1,3 +1,5 @@
+using System.Security.Cryptography;
+
 namespace Blooper.Tools;
 
 /// <summary>
@@ -27,9 +29,35 @@ public static class PythonEnvironment
         ? Path.Combine(VenvDir, "Scripts", "python.exe")
         : Path.Combine(VenvDir, "bin", "python");
 
-    /// <summary>Path of a script shipped next to the analyzer (scripts/*.py).</summary>
+    /// <summary>
+    /// Path of an analyzer script (scripts/*.py): next to the program, or, when the program is a single exe,
+    /// unpacked from it into <see cref="Root"/>.
+    /// </summary>
     public static string ScriptPath(string scriptName)
-        => Path.Combine(AppContext.BaseDirectory, "scripts", scriptName);
+    {
+        var shipped = Path.Combine(AppContext.BaseDirectory, "scripts", scriptName);
+        return File.Exists(shipped) ? shipped : UnpackScript(scriptName, Path.Combine(Root, "scripts"));
+    }
+
+    /// <summary>
+    /// Writes an embedded script into <paramref name="folder"/>, in a subfolder named by its content: versions
+    /// running side by side each keep their own.
+    /// </summary>
+    internal static string UnpackScript(string scriptName, string folder)
+    {
+        using var resource = typeof(PythonEnvironment).Assembly.GetManifestResourceStream($"scripts/{scriptName}")
+            ?? throw new InvalidOperationException($"Script not found: {scriptName}");
+        using var content = new MemoryStream();
+        resource.CopyTo(content);
+        var bytes = content.ToArray();
+        var path = Path.Combine(folder, Convert.ToHexString(SHA256.HashData(bytes))[..12], scriptName);
+        if (File.Exists(path) && File.ReadAllBytes(path).AsSpan().SequenceEqual(bytes)) return path;
+        Directory.CreateDirectory(Path.GetDirectoryName(path)!);
+        var partial = $"{path}.{Guid.NewGuid():N}.partial";
+        File.WriteAllBytes(partial, bytes);
+        File.Move(partial, path, overwrite: true);
+        return path;
+    }
 
     public static async Task<ProcessResult> RunScriptAsync(
         string scriptName,

@@ -8,8 +8,17 @@
     <Nullable>enable</Nullable>
     <AssemblyName>BlooperPlayer</AssemblyName>
     <RootNamespace>Blooper.Player</RootNamespace>
+    <StartupObject>Blooper.Player.Program</StartupObject>
     <!-- drawn by Assets\make_icon.py; also the icon of .bloop files (FileAssociation) -->
     <ApplicationIcon>Assets\blooper.ico</ApplicationIcon>
+  </PropertyGroup>
+
+  <!-- publishing (publish-player.ps1): one exe with everything in it. WPF's native libraries are unpacked at the
+       first start (into %TEMP%\.net\BlooperPlayer); the analyzer's Python scripts are embedded in Blooper.Tools -->
+  <PropertyGroup>
+    <PublishSingleFile>true</PublishSingleFile>
+    <IncludeNativeLibrariesForSelfExtract>true</IncludeNativeLibrariesForSelfExtract>
+    <EnableCompressionInSingleFile>true</EnableCompressionInSingleFile>
   </PropertyGroup>
 
   <ItemGroup>
@@ -28,8 +37,17 @@
   <ItemGroup>
     <ProjectReference Include="..\Blooper.Core\Blooper.Core.csproj" />
     <ProjectReference Include="..\Blooper.Analyzer\Blooper.Analyzer.csproj" />
-    <!-- the analyzer ships with the player: dropping a song runs Blooper.Cli.exe import next to BlooperPlayer.exe -->
+    <!-- the analyzer ships with the player: dropping a song starts BlooperPlayer.exe again as the analyzer (Program.cs) -->
     <ProjectReference Include="..\Blooper.Cli\Blooper.Cli.csproj" />
   </ItemGroup>
+
+  <!-- what the analyzer has next to its own exe is not needed next to the single one -->
+  <Target Name="LeaveAnalyzerFilesOut" AfterTargets="ComputeResolvedFilesToPublishList">
+    <ItemGroup>
+      <ResolvedFileToPublish Remove="@(ResolvedFileToPublish)" Condition="$([System.String]::Copy('%(RelativePath)').StartsWith('scripts'))" />
+      <ResolvedFileToPublish Remove="@(ResolvedFileToPublish)"
+                             Condition="'%(RelativePath)' == 'Blooper.Cli.exe' Or '%(RelativePath)' == 'Blooper.Cli.deps.json' Or '%(RelativePath)' == 'Blooper.Cli.runtimeconfig.json'" />
+    </ItemGroup>
+  </Target>
 
 </Project>
