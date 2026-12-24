@@ -122,18 +122,24 @@ public partial class MainWindow : Window
 
     public async Task LoadAsync(string path)
     {
-        if (_loading || !ConfirmDiscard()) return;
+        if (IsBusy || !ConfirmDiscard()) return;
         _loading = true;
+        using var cancel = _loadCancel = new CancellationTokenSource();
         try
         {
-            _engine?.Dispose();
-            _engine = null;
+            // the open song stays until the new one is there: cancelling goes back to it
+            _engine?.Pause();
             ArtistText.Text = Path.GetFileName(path);
             TitleText.Text = "Loading…";
-            var progress = new Progress<string>(s => TitleText.Text = s);
-            var song = await LoadedSong.LoadAsync(path, progress);
+            _loadStep = new LoadProgress("Opening the file", 0);
+            UpdateBusy();
+            var progress = new Progress<LoadProgress>(p => { _loadStep = p; UpdateBusy(); });
+            var song = await LoadedSong.LoadAsync(path, progress, cancel.Token);
+            var context = new GridContext { Song = song, Timeline = new BarTimeline(song.Manifest, song.Duration), View = song.Manifest };
+            _engine?.Dispose();
+            _engine = null;
             _song = song;
-            _context = new GridContext { Song = song, Timeline = new BarTimeline(song.Manifest, song.Duration), View = song.Manifest };
+            _context = context;
             _open = null;
             ApplyTranspose();
             _engine = new PlaybackEngine(song, _context.Timeline);
@@ -152,20 +158,64 @@ public partial class MainWindow : Window
             _undo.Clear();
             _lastPosition = _lastOffset = -1;
         }
+        catch (OperationCanceledException) { UpdateTitle(); }
         catch (Exception e)
         {
             TitleText.Text = "Could not load the song";
             ArtistText.Text = e.Message;
+            if (_engine is not null)  // the song that was open still is
+            {
+                MessageBox.Show(this, $"{Path.GetFileName(path)} could not be loaded.{Environment.NewLine}{Environment.NewLine}{e.Message}",
+                    "Blooper Player", MessageBoxButton.OK, MessageBoxImage.Warning);
+                UpdateTitle();
+            }
         }
         finally
         {
             _loading = false;
+            _loadCancel = null;
+            UpdateBusy();
         }
+    }
+
+    private CancellationTokenSource? _loadCancel;
+    private LoadProgress _loadStep = new("", 0);
+
+    /// <summary>
+    /// While a song loads or is analyzed, a panel over the grid says what the player is doing (with a Cancel
+    /// button) and every other control is disabled.
+    /// </summary>
+    private bool IsBusy => _loading || _analysisCancel is not null;
+
+    private void UpdateBusy()
+    {
+        TopBar.IsEnabled = GridArea.IsEnabled = !IsBusy;
+        BusyPanel.Visibility = IsBusy ? Visibility.Visible : Visibility.Collapsed;
+        if (!IsBusy) return;
+        var cancelling = (_loading ? _loadCancel : _analysisCancel)?.IsCancellationRequested == true;
+        BusyTitle.Text = _loading ? $"Loading {ArtistText.Text}" : _analysisTitle;
+        BusyStep.Text = cancelling ? "Cancelling…" : _loading ? _loadStep.Step : _analysisStep;
+        BusyElapsed.Text = _loading ? "" : (DateTime.Now - _analysisStarted).ToString(@"m\:ss");
+        BusyProgress.IsIndeterminate = !_loading;  // the analyzer does not say how far it is
+        BusyProgress.Value = _loadStep.Fraction;
+        BusyCancel.IsEnabled = !cancelling;
+        BusyCancel.ToolTip = _loading ? "Stop loading this song" : $"Stop analyzing into {LibraryFolder} (songs waiting are dropped too)";
+    }
+
+    private void OnCancelBusy(object sender, RoutedEventArgs e)
+    {
+        (_loading ? _loadCancel : _analysisCancel)?.Cancel();
+        UpdateBusy();
     }
 
     private void UpdateTitle()
     {
-        if (_song is null) return;
+        if (_song is null)
+        {
+            ArtistText.Text = "Drag a song or a .bloop file here";
+            TitleText.Text = "No song loaded";
+            return;
+        }
         ArtistText.Text = _song.Info.Artist;
         TitleText.Text = _song.Info.Title + (_dirty ? " •" : "");
         Title = $"{_song.Info.Artist} - {_song.Info.Title}{(_dirty ? " (changed)" : "")} - Blooper Player";
@@ -224,7 +274,10 @@ public partial class MainWindow : Window
         await SongBundle.SaveAnalysisAsync(song.BundlePath, song.Manifest, target);
     }
 
-    /// <summary>True when there are no unsaved changes, or the user saves or drops them.</summary>
+    /// <summary>
+    /// True when there are no unsaved changes, or the user saves or drops them. Dropped changes still count as
+    /// unsaved until another song has replaced this one: loading that can be cancelled.
+    /// </summary>
     private bool ConfirmDiscard()
     {
         if (!_dirty || _song is null) return true;
@@ -236,8 +289,8 @@ public partial class MainWindow : Window
             // on the thread pool: waiting here for awaits that resume on this thread would hang
             try { Task.Run(() => SaveAsync(_song.BundlePath)).GetAwaiter().GetResult(); }
             catch (Exception ex) { MessageBox.Show(this, ex.Message, "Could not save"); return false; }
+            _dirty = false;
         }
-        _dirty = false;
         return true;
     }
 
@@ -247,6 +300,7 @@ public partial class MainWindow : Window
                 MessageBoxButton.YesNo, MessageBoxImage.Question) != MessageBoxResult.Yes) { e.Cancel = true; return; }
         if (!ConfirmDiscard()) { e.Cancel = true; return; }
         _analysisCancel?.Cancel();
+        _loadCancel?.Cancel();
         _engine?.Dispose();
         _midi?.Dispose();
         _midiOut?.Dispose();
@@ -850,7 +904,7 @@ public partial class MainWindow : Window
 
     private void OnDragOver(object sender, DragEventArgs e)
     {
-        e.Effects = DroppedFiles(e).Count > 0 ? DragDropEffects.Copy : DragDropEffects.None;
+        e.Effects = !IsBusy && DroppedFiles(e).Count > 0 ? DragDropEffects.Copy : DragDropEffects.None;
         TitleArea.BorderBrush = (Brush)FindResource("Accent");
         TitleArea.BorderThickness = new Thickness(e.Effects == DragDropEffects.Copy ? 2 : 0);
         e.Handled = true;
@@ -859,10 +913,11 @@ public partial class MainWindow : Window
     private async void OnDrop(object sender, DragEventArgs e)
     {
         TitleArea.BorderThickness = new Thickness(0);
+        if (IsBusy) return;
         var files = DroppedFiles(e);
         // a bundle opens at once; songs are analyzed one after another, and the last one done opens
         if (files.FirstOrDefault(f => f.EndsWith(SongBundle.Extension, StringComparison.OrdinalIgnoreCase)) is { } bundle) await LoadAsync(bundle);
-        foreach (var song in files.Where(AnalyzerRun.IsAudio)) await OpenAsync(song);
+        if (files.Where(AnalyzerRun.IsAudio).ToList() is { Count: > 0 } songs) await AnalyzeAsync(songs);
     }
 
     private static List<string> DroppedFiles(DragEventArgs e)
@@ -872,8 +927,9 @@ public partial class MainWindow : Window
 
     // ------------------------------------------------------------------ analyzing dropped songs
 
-    private readonly Queue<string> _toAnalyze = new();
     private CancellationTokenSource? _analysisCancel;
+    private string _analysisTitle = "";
+    private string _analysisStep = "";
     private readonly System.Windows.Threading.DispatcherTimer _analysisClock = new() { Interval = TimeSpan.FromSeconds(1) };
     private DateTime _analysisStarted;
 
@@ -881,68 +937,51 @@ public partial class MainWindow : Window
     private string LibraryFolder => _settings.LibraryFolder
         ?? Path.Combine(Environment.GetFolderPath(Environment.SpecialFolder.MyDocuments), "Blooper");
 
-    /// <summary>Opens a bundle, or analyzes a song file first (queued behind one being analyzed).</summary>
-    public async Task OpenAsync(string path)
-    {
-        if (path.EndsWith(SongBundle.Extension, StringComparison.OrdinalIgnoreCase)) { await LoadAsync(path); return; }
-        _toAnalyze.Enqueue(path);
-        if (_analysisCancel is not null) { UpdateAnalysisTitle(); return; }  // the running loop takes it
+    /// <summary>Opens a bundle, or analyzes a song file first.</summary>
+    public Task OpenAsync(string path)
+        => path.EndsWith(SongBundle.Extension, StringComparison.OrdinalIgnoreCase) ? LoadAsync(path) : AnalyzeAsync([path]);
 
-        _analysisCancel = new CancellationTokenSource();
-        AnalysisBar.Visibility = Visibility.Visible;
-        _analysisClock.Tick -= OnAnalysisClock;
+    /// <summary>Analyzes songs one after another, then opens the last one that worked. Cancelling drops the rest.</summary>
+    private async Task AnalyzeAsync(IReadOnlyList<string> songs)
+    {
+        if (IsBusy) return;
+        string? bundle = null;
+        _engine?.Pause();
+        if (_song is null) UpdateTitle();  // not an earlier song's error
+        using var cancel = _analysisCancel = new CancellationTokenSource();
         _analysisClock.Tick += OnAnalysisClock;
         _analysisClock.Start();
         try
         {
-            while (_toAnalyze.Count > 0)
+            for (var i = 0; i < songs.Count; i++)
             {
-                var song = _toAnalyze.Peek();
+                var waiting = songs.Count - i - 1;
+                _analysisTitle = $"Analyzing {Path.GetFileNameWithoutExtension(songs[i])}" + (waiting > 0 ? $"  (then {waiting} more)" : "");
+                _analysisStep = "Starting the analyzer";
                 _analysisStarted = DateTime.Now;
-                UpdateAnalysisTitle();
-                AnalysisStep.Text = "Starting the analyzer";
+                UpdateBusy();
                 var run = new AnalyzerRun();
-                run.Step += step => Dispatcher.BeginInvoke(() => AnalysisStep.Text = step);
-                try
+                run.Step += step => Dispatcher.BeginInvoke(() => { _analysisStep = step; UpdateBusy(); });
+                try { bundle = await run.RunAsync(songs[i], LibraryFolder, cancel.Token); }
+                catch (Exception ex) when (ex is not OperationCanceledException)
                 {
-                    var bundle = await run.RunAsync(song, LibraryFolder, _analysisCancel.Token);
-                    _toAnalyze.Dequeue();
-                    // open it at once, unless a song is playing: then ask (playback goes on meanwhile)
-                    if (_engine is not { IsPlaying: true }
-                        || MessageBox.Show(this, $"{Path.GetFileNameWithoutExtension(song)} is analyzed. Open it now?{Environment.NewLine}{Environment.NewLine}{bundle}",
-                            "Blooper Player", MessageBoxButton.YesNo, MessageBoxImage.Question) == MessageBoxResult.Yes)
-                        await LoadAsync(bundle);
-                }
-                catch (OperationCanceledException) { _toAnalyze.Clear(); }
-                catch (Exception ex)
-                {
-                    _toAnalyze.Dequeue();
-                    MessageBox.Show(this, $"{Path.GetFileName(song)} could not be analyzed.{Environment.NewLine}{Environment.NewLine}{ex.Message}",
+                    MessageBox.Show(this, $"{Path.GetFileName(songs[i])} could not be analyzed.{Environment.NewLine}{Environment.NewLine}{ex.Message}",
                         "Blooper Player", MessageBoxButton.OK, MessageBoxImage.Warning);
                 }
             }
         }
+        catch (OperationCanceledException) { bundle = null; }
         finally
         {
             _analysisClock.Stop();
-            _analysisCancel.Dispose();
+            _analysisClock.Tick -= OnAnalysisClock;
             _analysisCancel = null;
-            AnalysisBar.Visibility = Visibility.Collapsed;
+            UpdateBusy();
         }
+        if (bundle is not null) await LoadAsync(bundle);
     }
 
-    private void UpdateAnalysisTitle()
-    {
-        if (_toAnalyze.Count == 0) return;
-        var waiting = _toAnalyze.Count - 1;
-        AnalysisTitle.Text = $"Analyzing {Path.GetFileNameWithoutExtension(_toAnalyze.Peek())}" + (waiting > 0 ? $"  (then {waiting} more)" : "");
-        AnalysisBar.ToolTip = $"Into {LibraryFolder}";
-    }
-
-    private void OnAnalysisClock(object? sender, EventArgs e)
-        => AnalysisElapsed.Text = (DateTime.Now - _analysisStarted).ToString(@"m\:ss");
-
-    private void OnCancelAnalysis(object sender, RoutedEventArgs e) => _analysisCancel?.Cancel();
+    private void OnAnalysisClock(object? sender, EventArgs e) => UpdateBusy();
 
     // ------------------------------------------------------------------ the grid
 
@@ -1697,6 +1736,13 @@ public partial class MainWindow : Window
 
     private void OnKeyDown(object sender, KeyEventArgs e)
     {
+        if (IsBusy)
+        {
+            if (e.Key == Key.Escape) OnCancelBusy(sender, e);
+            // no shortcuts for the disabled controls; Alt+F4 still closes the window
+            e.Handled = e.Key != Key.System;
+            return;
+        }
         if (e.Key == Key.Space && Keyboard.FocusedElement is not TextBox)
         {
             TogglePlay();

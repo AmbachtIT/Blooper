@@ -6,7 +6,7 @@
         AllowDrop="True" DragOver="OnDragOver" Drop="OnDrop" PreviewKeyDown="OnKeyDown" Closing="OnClosing">
     <DockPanel>
         <!-- top bar -->
-        <Border DockPanel.Dock="Top" Background="{StaticResource Panel}" BorderBrush="{StaticResource Line}" BorderThickness="0,0,0,1" Padding="12,8">
+        <Border x:Name="TopBar" DockPanel.Dock="Top" Background="{StaticResource Panel}" BorderBrush="{StaticResource Line}" BorderThickness="0,0,0,1" Padding="12,8">
             <Grid>
                 <Grid.ColumnDefinitions>
                     <ColumnDefinition Width="Auto" MinWidth="300" />
@@ -88,22 +88,7 @@
             </Grid>
         </Border>
 
-        <!-- songs being analyzed -->
-        <Border x:Name="AnalysisBar" DockPanel.Dock="Bottom" Background="{StaticResource Panel}" BorderBrush="{StaticResource Line}"
-                BorderThickness="0,1,0,0" Padding="12,6" Visibility="Collapsed">
-            <DockPanel>
-                <Button x:Name="AnalysisCancel" DockPanel.Dock="Right" Content="Cancel" Click="OnCancelAnalysis" Padding="12,3"
-                        ToolTip="Stop analyzing (songs waiting are dropped too)" />
-                <TextBlock x:Name="AnalysisElapsed" DockPanel.Dock="Right" Margin="12,0" VerticalAlignment="Center"
-                           FontFamily="Consolas" Foreground="{StaticResource Dim}" />
-                <ProgressBar DockPanel.Dock="Left" IsIndeterminate="True" Width="80" Height="6" Margin="0,0,12,0" VerticalAlignment="Center" />
-                <StackPanel VerticalAlignment="Center">
-                    <TextBlock x:Name="AnalysisTitle" FontWeight="SemiBold" TextTrimming="CharacterEllipsis" />
-                    <TextBlock x:Name="AnalysisStep" Foreground="{StaticResource Dim}" FontSize="12" TextTrimming="CharacterEllipsis" />
-                </StackPanel>
-            </DockPanel>
-        </Border>
-
+        <Grid>
         <!-- grid: sections across, layers down -->
         <Grid x:Name="GridArea">
             <Grid.RowDefinitions>
@@ -137,6 +122,19 @@
             <TextBlock x:Name="EmptyHint" Grid.Row="1" Grid.ColumnSpan="2" HorizontalAlignment="Center" VerticalAlignment="Center"
                        Foreground="{StaticResource Dim}" FontSize="16" TextAlignment="Center"
                        Text="Drag a song (MP3, WAV, FLAC…) or a .bloop bundle onto the window, or click Load.&#10;A song is analyzed first: a few minutes with a GPU." />
+        </Grid>
+
+        <!-- over the grid while a song loads or is analyzed: what the player is doing -->
+        <Border x:Name="BusyPanel" Background="{StaticResource PanelDark}" Visibility="Collapsed">
+            <StackPanel Width="440" HorizontalAlignment="Center" VerticalAlignment="Center">
+                <TextBlock x:Name="BusyTitle" FontSize="18" FontWeight="SemiBold" TextAlignment="Center" TextTrimming="CharacterEllipsis" />
+                <ProgressBar x:Name="BusyProgress" Height="8" Margin="0,16,0,12" Maximum="1" BorderThickness="0"
+                             Foreground="{StaticResource Accent}" Background="{StaticResource Line}" />
+                <TextBlock x:Name="BusyStep" Foreground="{StaticResource Dim}" FontSize="14" TextAlignment="Center" TextWrapping="Wrap" />
+                <TextBlock x:Name="BusyElapsed" Foreground="{StaticResource Dim}" FontFamily="Consolas" TextAlignment="Center" Margin="0,6,0,0" />
+                <Button x:Name="BusyCancel" Content="Cancel" Click="OnCancelBusy" HorizontalAlignment="Center" Padding="18,6" Margin="0,16,0,0" />
+            </StackPanel>
+        </Border>
         </Grid>
     </DockPanel>
 </Window>

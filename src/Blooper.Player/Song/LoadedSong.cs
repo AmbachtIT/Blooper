@@ -25,6 +25,9 @@ public sealed class StemAudio
     public bool IsDrumPart => Name.StartsWith("drums_", StringComparison.OrdinalIgnoreCase);
 }
 
+/// <summary>What loading a song is doing, and how much of it is done (0..1).</summary>
+public readonly record struct LoadProgress(string Step, double Fraction);
+
 /// <summary>
 /// A song loaded from a .bloop bundle: its analysis and its stems. The FLAC stems are decoded
 /// once (Media Foundation) into %TEMP%\blooper-player, named by their sample checksum, so a
@@ -43,7 +46,11 @@ public sealed class LoadedSong
 
     public static string CacheDir => Path.Combine(Path.GetTempPath(), "blooper-player");
 
-    public static async Task<LoadedSong> LoadAsync(string bundlePath, IProgress<string>? progress = null, CancellationToken ct = default)
+    /// <summary>Loads on the thread pool: opening the file can wait too (a bundle OneDrive has to fetch first).</summary>
+    public static Task<LoadedSong> LoadAsync(string bundlePath, IProgress<LoadProgress>? progress = null, CancellationToken ct = default)
+        => Task.Run(() => LoadCoreAsync(bundlePath, progress, ct), ct);
+
+    private static async Task<LoadedSong> LoadCoreAsync(string bundlePath, IProgress<LoadProgress>? progress, CancellationToken ct)
     {
         Directory.CreateDirectory(CacheDir);
         using var zip = ZipFile.OpenRead(bundlePath);
@@ -53,27 +60,56 @@ public sealed class LoadedSong
         foreach (var stem in info.Stems)
         {
             ct.ThrowIfCancellationRequested();
-            progress?.Report($"Loading {stem.Name}…");
             var wav = Path.Combine(CacheDir, stem.AudioKey + ".wav");
+            var name = stem.Name.Replace("drums_hh", "hi-hat").Replace("drums_", "");
+            progress?.Report(new LoadProgress($"{(File.Exists(wav) ? "Reading" : "Unpacking")} the {name} track ({stems.Count + 1} of {info.Stems.Count})",
+                stems.Count / (double)info.Stems.Count));
             if (!File.Exists(wav))
             {
                 var entry = zip.GetEntry(stem.File) ?? throw new InvalidDataException($"bundle lacks {stem.File}");
                 var packed = Path.Combine(CacheDir, $"{stem.AudioKey}-{Guid.NewGuid():N}{Path.GetExtension(stem.File)}");
-                entry.ExtractToFile(packed, overwrite: true);
-                try { await Task.Run(() => { if (stem.Lossy) DecodeOpus(packed, wav); else Decode(packed, wav); }, ct); }
+                try
+                {
+                    entry.ExtractToFile(packed, overwrite: true);
+                    if (stem.Lossy) DecodeOpus(packed, wav, ct); else Decode(packed, wav, ct);
+                }
                 finally { File.Delete(packed); }
             }
-            stems.Add(await Task.Run(() => Measure(stem.Name, wav), ct));
+            ct.ThrowIfCancellationRequested();
+            stems.Add(Measure(stem.Name, wav));
         }
+        ct.ThrowIfCancellationRequested();
+        progress?.Report(new LoadProgress("Drawing the song", 1));
         return new LoadedSong { BundlePath = bundlePath, Info = info, Manifest = manifest, Stems = stems };
     }
 
-    private static void Decode(string flac, string wav)
+    private static void Decode(string flac, string wav, CancellationToken ct) => WritePartial(wav, partial =>
     {
-        var partial = wav + ".partial";
-        using (var reader = new MediaFoundationReader(flac))
-            WaveFileWriter.CreateWaveFile(partial, new SampleToWaveProvider16(reader.ToSampleProvider()));
-        File.Move(partial, wav, overwrite: true);
+        using var reader = new MediaFoundationReader(flac);
+        var samples = new SampleToWaveProvider16(reader.ToSampleProvider());
+        using var writer = new WaveFileWriter(partial, samples.WaveFormat);
+        var buffer = new byte[samples.WaveFormat.AverageBytesPerSecond];
+        while (samples.Read(buffer, 0, buffer.Length) is > 0 and var n)
+        {
+            ct.ThrowIfCancellationRequested();
+            writer.Write(buffer, 0, n);
+        }
+    });
+
+    /// <summary>Writes a file under a temporary name first, so a cancelled or failed one is never taken for a whole one.</summary>
+    private static void WritePartial(string path, Action<string> write)
+    {
+        var partial = path + ".partial";
+        try
+        {
+            write(partial);
+            File.Move(partial, path, overwrite: true);
+        }
+        catch
+        {
+            File.Delete(partial);
+            throw;
+        }
     }
 
     /// <summary>
@@ -81,10 +117,9 @@ public sealed class LoadedSong
     /// with Concentus (C#: Windows has no Opus decoder it can be relied on to have). The first
     /// pre-skip samples are the encoder's delay and are dropped, as the Opus spec says.
     /// </summary>
-    internal static void DecodeOpus(string opus, string wav)
+    internal static void DecodeOpus(string opus, string wav, CancellationToken ct = default) => WritePartial(wav, partial =>
     {
         var (channels, preSkip) = OpusHead(opus);
-        var partial = wav + ".partial";
         using (var input = File.OpenRead(opus))
         using (var writer = new WaveFileWriter(partial, new WaveFormat(48000, 16, channels)))
         {
@@ -94,6 +129,7 @@ public sealed class LoadedSong
             var bytes = new byte[0];
             while (ogg.HasNextPacket)
             {
+                ct.ThrowIfCancellationRequested();
                 var samples = ogg.DecodeNextPacket();
                 if (samples is null || samples.Length <= skip) { skip -= samples?.Length ?? 0; continue; }
                 var count = samples.Length - skip;
@@ -103,8 +139,7 @@ public sealed class LoadedSong
                 skip = 0;
             }
         }
-        File.Move(partial, wav, overwrite: true);
-    }
+    });
 
     /// <summary>Channel count and pre-skip from an Ogg Opus file's OpusHead packet.</summary>
     private static (int Channels, int PreSkip) OpusHead(string opus)
