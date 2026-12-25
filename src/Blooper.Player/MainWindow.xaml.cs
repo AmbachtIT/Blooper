@@ -150,7 +150,7 @@ public partial class MainWindow : Window
 
     public async Task LoadAsync(string path)
     {
-        if (IsBusy || !ConfirmDiscard()) return;
+        if (IsBusy || _installingUpdate || !ConfirmDiscard()) return;
         _loading = true;
         using var cancel = _loadCancel = new CancellationTokenSource();
         try
@@ -217,7 +217,7 @@ public partial class MainWindow : Window
 
     private void UpdateBusy()
     {
-        TopBar.IsEnabled = GridArea.IsEnabled = !IsBusy;
+        TopBar.IsEnabled = GridArea.IsEnabled = UpdateButton.IsEnabled = !IsBusy;
         BusyPanel.Visibility = IsBusy ? Visibility.Visible : Visibility.Collapsed;
         if (!IsBusy) return;
         var cancelling = (_loading ? _loadCancel : _analysisCancel)?.IsCancellationRequested == true;
@@ -324,9 +324,9 @@ public partial class MainWindow : Window
 
     private void OnClosing(object? sender, CancelEventArgs e)
     {
-        if (_analysisCancel is not null && MessageBox.Show(this, "A song is still being analyzed. Stop it and close?", "Blooper Player",
+        if (!_installingUpdate && _analysisCancel is not null && MessageBox.Show(this, "A song is still being analyzed. Stop it and close?", "Blooper Player",
                 MessageBoxButton.YesNo, MessageBoxImage.Question) != MessageBoxResult.Yes) { e.Cancel = true; return; }
-        if (!ConfirmDiscard()) { e.Cancel = true; return; }
+        if (!_installingUpdate && !ConfirmDiscard()) { e.Cancel = true; return; }
         _analysisCancel?.Cancel();
         _loadCancel?.Cancel();
         _engine?.Dispose();
@@ -1036,7 +1036,7 @@ public partial class MainWindow : Window
     /// <summary>Analyzes songs one after another, then opens the last one that worked. Cancelling drops the rest.</summary>
     private async Task AnalyzeAsync(IReadOnlyList<string> songs)
     {
-        if (IsBusy) return;
+        if (IsBusy || _installingUpdate) return;
         string? bundle = null;
         _engine?.Pause();
         if (_song is null) UpdateTitle();  // not an earlier song's error
@@ -1826,6 +1826,7 @@ public partial class MainWindow : Window
 
     private void OnKeyDown(object sender, KeyEventArgs e)
     {
+        if (_installingUpdate) { e.Handled = e.Key != Key.System; return; }
         if (IsBusy)
         {
             if (e.Key == Key.Escape) OnCancelBusy(sender, e);

@@ -45,10 +45,15 @@ public sealed class PlayerSettings
     /// <summary>Where songs dropped on the player are analyzed into (&lt;Artist&gt;\&lt;Title&gt;, with their .bloop); default Documents\Blooper.</summary>
     public string? LibraryFolder { get; set; }
 
-    private static string FilePath => Path.Combine(
+    /// <summary>Look for a newer version at the start (an installed player only).</summary>
+    public bool CheckForUpdates { get; set; } = true;
+
+    /// <summary>%USERPROFILE%\.blooper, or BLOOPER_HOME.</summary>
+    public static string Folder =>
         Environment.GetEnvironmentVariable("BLOOPER_HOME") is { Length: > 0 } home ? home
-            : Path.Combine(Environment.GetFolderPath(Environment.SpecialFolder.UserProfile), ".blooper"),
-        "player.json");
+            : Path.Combine(Environment.GetFolderPath(Environment.SpecialFolder.UserProfile), ".blooper");
+
+    private static string FilePath => Path.Combine(Folder, "player.json");
 
     public static PlayerSettings Load()
     {

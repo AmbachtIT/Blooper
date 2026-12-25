@@ -6,32 +6,29 @@ instruments. You can then loop a section, mute the guitar and play it yourself.
 
 ## Download
 
-**[Download BlooperPlayer.exe](https://github.com/AmbachtIT/Blooper/releases/latest/download/BlooperPlayer.exe)**
+**[Download BlooperSetup.exe](https://github.com/AmbachtIT/Blooper/releases/latest/download/BlooperSetup.exe)**
 (newest version, about 80 MB)
 
 This repository is private, so the link only works when you are logged in to GitHub with an account
 that has access to it. Older versions are on the [releases page](https://github.com/AmbachtIT/Blooper/releases).
 
-You can also get the newest version from PowerShell:
-**[download the script download-player.ps1](https://github.com/AmbachtIT/Blooper/raw/master/download-player.ps1)**
-and run it in the folder where you want the player. It downloads `BlooperPlayer.exe` there, replacing
-an older one.
+To install Blooper (64-bit Windows 10 or 11):
 
-```powershell
-powershell -ExecutionPolicy Bypass -File .\download-player.ps1
-```
-
-The script needs a GitHub login too: run `gh auth login` once with the [GitHub CLI](https://cli.github.com),
-or put a token that can read this repository in the environment variable `GH_TOKEN`.
-
-The player is a single file for 64-bit Windows, with nothing to install:
-
-1. Start `BlooperPlayer.exe`. It isn't signed, so Windows may warn you the first time: choose
-   *More info*, then *Run anyway*.
-2. Drop an MP3, WAV or FLAC file on the window. For the first song, Blooper downloads the analysis
+1. Start `BlooperSetup.exe`. It isn't signed, so Windows may warn you: choose *More info*, then
+   *Run anyway*. It installs Blooper in `C:\Program Files\Blooper`, or in another folder you choose,
+   and needs administrator rights.
+2. Start *Blooper Player* from the Start menu and drop an MP3, WAV or FLAC file on the window. For the first song, Blooper downloads the analysis
    tools and AI models it needs (several GB, into `%USERPROFILE%\.blooper`), so that one takes longer.
 3. When the analysis is done, the song opens. The result is kept as a `.bloop` file in
    `Documents\Blooper`, which opens straight away next time.
+
+When there is a newer version, Blooper says so when it starts. Choose *Update* to download and install it;
+Windows asks for permission, and Blooper starts again by itself. This only works while this repository is
+public: until then, download the new installer and run it. To turn the check off, set `CheckForUpdates` to
+`false` in `%USERPROFILE%\.blooper\player.json`.
+
+You can uninstall Blooper from Windows' *Installed apps*. Your songs, and the downloaded tools and
+models in `%USERPROFILE%\.blooper`, are kept; delete that folder yourself to free the space.
 
 An NVIDIA graphics card is strongly recommended for analyzing: a song of 3 to 4 minutes takes 1 to 1.5
 minutes on an RTX 4090. Without one it works on the processor, but much more slowly. Playing songs
@@ -74,7 +71,7 @@ You need Windows and the [.NET 10 SDK](https://dotnet.microsoft.com/download).
 ```powershell
 dotnet run --project src/Blooper.Player -c Release                         # start the player
 dotnet test tests/Blooper.Analyzer.Tests --filter "Category!=Slow"         # tests that need no AI models (needs ffmpeg)
-.\publish-player.ps1                                                       # make dist\BlooperPlayer.exe
+.\publish-installer.ps1                                                    # make dist\BlooperSetup.exe (and dist\BlooperPlayer.exe)
 ```
 
 The analyzer also works from the command line, for example to analyze a whole music library:
@@ -92,6 +89,7 @@ Every push to `master` that changes the program is tested, built and released by
 | `src/Blooper.Analyzer`, `src/Blooper.Core` | The analysis and the data model |
 | `src/Blooper.Tools` | Installs and runs the external tools (ffmpeg, Python packages) |
 | `src/Blooper.Cli` | The `blooper` command |
+| `installer` | The installer (Inno Setup) |
 | `benchmarks` | Measurements of the beat, chord and separation quality |
 
 How everything works in detail is described in [CLAUDE.md](CLAUDE.md).

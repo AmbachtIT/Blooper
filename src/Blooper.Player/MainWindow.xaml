@@ -98,6 +98,19 @@
             </Grid>
         </Border>
 
+        <!-- a newer version (MainWindow.Update.cs) -->
+        <Border x:Name="UpdateBar" DockPanel.Dock="Top" Background="#263B5C" BorderBrush="{StaticResource Line}" BorderThickness="0,0,0,1"
+                Padding="12,6" Visibility="Collapsed">
+            <DockPanel>
+                <Button x:Name="UpdateLater" DockPanel.Dock="Right" Click="OnUpdateLater" Content="Later" ToolTip="Ask again the next time Blooper starts" />
+                <Button x:Name="UpdateButton" DockPanel.Dock="Right" Click="OnUpdate" Content="Update" Background="{StaticResource Accent}"
+                        ToolTip="Download and install the new version; Blooper closes and starts again" />
+                <ProgressBar x:Name="UpdateProgress" DockPanel.Dock="Right" Width="200" Height="8" Maximum="1" BorderThickness="0" Margin="12,0,2,0"
+                             Foreground="{StaticResource Accent}" Background="{StaticResource Line}" Visibility="Collapsed" />
+                <TextBlock x:Name="UpdateText" VerticalAlignment="Center" FontSize="13" TextTrimming="CharacterEllipsis" />
+            </DockPanel>
+        </Border>
+
         <Grid>
         <!-- grid: sections across, layers down -->
         <Grid x:Name="GridArea">

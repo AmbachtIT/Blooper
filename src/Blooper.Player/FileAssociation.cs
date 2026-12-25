@@ -61,6 +61,36 @@ public static class FileAssociation
         }
     }
 
+    /// <summary>Takes back what <see cref="Register"/> wrote, for the uninstaller; only when it points at this exe.</summary>
+    public static void Unregister()
+    {
+        try
+        {
+            var command = $"\"{Environment.ProcessPath}\" \"%1\"";
+            using var classes = Registry.CurrentUser.OpenSubKey(Classes, writable: true);
+            if (classes is null) return;
+            var app = $@"Applications\{Path.GetFileName(Environment.ProcessPath)}";
+            if (Command(classes, app) == command) classes.DeleteSubKeyTree(app, throwOnMissingSubKey: false);
+            if (Command(classes, ProgId) != command) return;
+            classes.DeleteSubKeyTree(ProgId, throwOnMissingSubKey: false);
+            using (var ext = classes.OpenSubKey(Extension, writable: true))
+                if (ext is not null)
+                {
+                    if (ext.GetValue(null) as string == ProgId) ext.DeleteValue("", throwOnMissingValue: false);
+                    using var openWith = ext.OpenSubKey("OpenWithProgids", writable: true);
+                    openWith?.DeleteValue(ProgId, throwOnMissingValue: false);
+                }
+            SHChangeNotify(0x08000000, 0, IntPtr.Zero, IntPtr.Zero);
+        }
+        catch (Exception e) when (e is UnauthorizedAccessException or IOException or System.Security.SecurityException) { }
+
+        static string? Command(RegistryKey classes, string name)
+        {
+            using var key = classes.OpenSubKey($@"{name}\shell\open\command");
+            return key?.GetValue(null) as string;
+        }
+    }
+
     [DllImport("shell32.dll")]
     private static extern void SHChangeNotify(int eventId, int flags, IntPtr item1, IntPtr item2);
 }
