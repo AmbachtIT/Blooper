@@ -12,7 +12,19 @@ instruments. You can then loop a section, mute the guitar and play it yourself.
 This repository is private, so the link only works when you are logged in to GitHub with an account
 that has access to it. Older versions are on the [releases page](https://github.com/AmbachtIT/Blooper/releases).
 
-It is a single file for 64-bit Windows, with nothing to install:
+You can also get the newest version from PowerShell:
+**[download the script download-player.ps1](https://github.com/AmbachtIT/Blooper/raw/master/download-player.ps1)**
+and run it in the folder where you want the player. It downloads `BlooperPlayer.exe` there, replacing
+an older one.
+
+```powershell
+powershell -ExecutionPolicy Bypass -File .\download-player.ps1
+```
+
+The script needs a GitHub login too: run `gh auth login` once with the [GitHub CLI](https://cli.github.com),
+or put a token that can read this repository in the environment variable `GH_TOKEN`.
+
+The player is a single file for 64-bit Windows, with nothing to install:
 
 1. Start `BlooperPlayer.exe`. It isn't signed, so Windows may warn you the first time: choose
    *More info*, then *Run anyway*.
