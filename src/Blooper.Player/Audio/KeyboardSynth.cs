@@ -1,7 +1,6 @@
 using System.Collections.Concurrent;
 using System.IO;
 using MeltySynth;
-using NAudio.CoreAudioApi;
 using NAudio.Wave;
 
 namespace Blooper.Player.Audio;
@@ -74,11 +73,12 @@ public sealed class KeyboardSynth : ISampleProvider, IDisposable
 
     public float Volume { get; set; } = 0.8f;
 
-    public void Start()
+    /// <summary>Starts sounding on a device (null: Windows' default), or moves to it.</summary>
+    public void Start(string? deviceId)
     {
-        if (_output is not null) return;
-        _output = new WasapiOut(AudioClientShareMode.Shared, useEventSync: true, OutputLatencyMs);
-        _output.Init(this);
+        _output?.Dispose();
+        _output = null;
+        _output = SoundOutput.Open(this, deviceId, OutputLatencyMs);
         _output.Play();
     }
 

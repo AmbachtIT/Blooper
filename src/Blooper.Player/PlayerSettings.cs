@@ -8,8 +8,16 @@ public sealed class PlayerSettings
 {
     public string? MidiDevice { get; set; }
 
-    /// <summary>The MIDI output the keyboard plays through (null: the player's own SoundFont).</summary>
+    /// <summary>The MIDI output the keyboard's notes are sent to (null: none), whether or not the player sounds them too.</summary>
     public string? MidiOutput { get; set; }
+
+    /// <summary>The sound output of the song and the keyboard's sound (null: Windows' default), and its name for when it is not connected.</summary>
+    public string? SoundDevice { get; set; }
+    public string? SoundDeviceName { get; set; }
+
+    /// <summary>The player sounds the keyboard itself (SoundFont). Load fills it in for settings from before it existed.</summary>
+    public bool? KeyboardSound { get; set; }
+
     /// <summary>Open songs moved to C major / A minor (the last song was played there).</summary>
     public bool Transpose { get; set; }
 
@@ -24,6 +32,8 @@ public sealed class PlayerSettings
     public int SoundBank { get; set; }
     public int SoundProgram { get; set; }
     public double SoundVolume { get; set; } = 0.8;
+
+    /// <summary>Older settings: replaced by <see cref="KeyboardSound"/>.</summary>
     public bool SoundOff { get; set; }
 
     /// <summary>The chord track plays the chords along with the song (ChordPlayer), and how.</summary>
@@ -42,8 +52,12 @@ public sealed class PlayerSettings
 
     public static PlayerSettings Load()
     {
-        try { return JsonSerializer.Deserialize<PlayerSettings>(File.ReadAllText(FilePath)) ?? new(); }
-        catch (Exception e) when (e is IOException or JsonException or UnauthorizedAccessException) { return new(); }
+        PlayerSettings settings;
+        try { settings = JsonSerializer.Deserialize<PlayerSettings>(File.ReadAllText(FilePath)) ?? new(); }
+        catch (Exception e) when (e is IOException or JsonException or UnauthorizedAccessException) { settings = new(); }
+        // before the setting existed, a MIDI output replaced the player's own sound
+        settings.KeyboardSound ??= !settings.SoundOff && settings.MidiOutput is null;
+        return settings;
     }
 
     public void Save()

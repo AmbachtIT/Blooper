@@ -8,7 +8,7 @@ namespace Blooper.Player;
 /// <summary>
 /// BlooperPlayer [file.bloop] opens the player (with that song).
 /// BlooperPlayer --snapshot out.txt file.bloop 0 --scroll-bench times full-screen scrolling instead.
-/// BlooperPlayer --snapshot out.png file.bloop [seconds] [--edit] renders the window (in edit mode) with the song at that
+/// BlooperPlayer --snapshot out.png file.bloop [seconds] [--edit] [--width=1000] renders the window (in edit mode) with the song at that
 /// position to a PNG and exits (to check the layout without a screen).
 /// </summary>
 public partial class App : Application
@@ -30,6 +30,8 @@ public partial class App : Application
             window.WindowStartupLocation = WindowStartupLocation.Manual;
             window.Left = -30000;
             window.ShowInTaskbar = false;
+            if (flags.FirstOrDefault(f => f.StartsWith("--width=", StringComparison.Ordinal)) is { } width)
+                window.Width = double.Parse(width[8..], System.Globalization.CultureInfo.InvariantCulture);
             window.Show();
             await window.LoadAsync(args[2]);
             if (flags.Contains("--edit")) window.EditButton.IsChecked = true;

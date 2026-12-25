@@ -61,7 +61,7 @@ public partial class MainWindow : Window
     private readonly Stopwatch _clock = Stopwatch.StartNew();
     private readonly HashSet<int> _held = [];
     private MidiConnection? _midi;
-    private volatile MidiOutput? _midiOut;  // set: the keyboard plays through it instead of the SoundFont
+    private volatile MidiOutput? _midiOut;  // set: the keyboard's notes are sent to it (transposed)
     private KeyboardSynth? _synth;
     private string? _synthError;
     private double? _changeAt;
@@ -82,6 +82,7 @@ public partial class MainWindow : Window
     {
         if (_context is null) return;
         _demoMidi = true;
+        MidiText.Text = "microKEY2 Air → loopMIDI Port";
         BuildGrid(keepOffset: true);
         string[] names = ["C", "C#", "D", "D#", "E", "F", "F#", "G", "G#", "A", "A#", "B"];
         var i = 0;
@@ -111,11 +112,38 @@ public partial class MainWindow : Window
         _overlay.Children.Add(_loopShade);
         _overlay.Children.Add(_playhead);
         GridArea.SizeChanged += (_, _) => UpdateScrollBar();
+        foreach (var part in new FrameworkElement[] { TopBar, FileGroup, LoopGroup, PlayGroup, TimeGroup, RightGroup })
+            part.SizeChanged += (_, _) => LayoutTopBar();
+        if (!NoMidi)  // on a small screen the window would open partly outside it
+        {
+            Width = Math.Min(Width, SystemParameters.WorkArea.Width);
+            Height = Math.Min(Height, SystemParameters.WorkArea.Height);
+        }
+        UpdateSoundOutputButton();
         CompositionTarget.Rendering += OnFrame;
         if (!NoMidi && _settings.MidiDevice is { } device && MidiConnection.InputNames().Contains(device))
             Loaded += (_, _) => ConnectMidi(device, quiet: true);
         if (!NoMidi && _settings.MidiOutput is { } output && MidiOutput.Names().Contains(output))
             Loaded += (_, _) => ConnectOutput(output, quiet: true);
+    }
+
+    /// <summary>
+    /// The top bar on one row where it fits with a readable title; else the loop buttons and the group with key,
+    /// transpose, sound and MIDI move to a second row (which wraps too, on a very narrow window).
+    /// </summary>
+    private void LayoutTopBar()
+    {
+        const double title = 220;
+        var room = TopBar.ActualWidth - TopBar.Padding.Left - TopBar.Padding.Right;
+        var needed = title + new FrameworkElement[] { FileGroup, LoopGroup, PlayGroup, TimeGroup, RightGroup }.Sum(g => g.DesiredSize.Width);
+        var twoRows = room < needed;
+        if (twoRows == (SecondRow.Children.Count > 0)) return;
+        SecondRow.Visibility = twoRows ? Visibility.Visible : Visibility.Collapsed;
+        foreach (var group in new[] { LoopGroup, RightGroup })
+        {
+            (twoRows ? (Panel)TopGrid : SecondRow).Children.Remove(group);
+            (twoRows ? (Panel)SecondRow : TopGrid).Children.Add(group);
+        }
     }
 
     // ------------------------------------------------------------------ loading and saving
@@ -142,7 +170,7 @@ public partial class MainWindow : Window
             _context = context;
             _open = null;
             ApplyTranspose();
-            _engine = new PlaybackEngine(song, _context.Timeline);
+            _engine = new PlaybackEngine(song, _context.Timeline, _settings.SoundDevice);
             _engine.Speed = _settings.Speeds.TryGetValue(SongKey, out var speed) ? speed : 1;
             UpdateSpeedButton();
             _mutedStems.Clear();
@@ -342,7 +370,7 @@ public partial class MainWindow : Window
 
     /// <summary>
     /// Shows the chords moved by some semitones (-6..+6; as tabs-in-c.pdf for C major / A minor)
-    /// and shifts what the keyboard sounds (through the player's SoundFont) that many semitones the
+    /// and shifts what the keyboard sounds (the player's SoundFont and the MIDI output) that many semitones the
     /// other way, so playing the shown chords sounds the song's key. The song's audio is not changed.
     /// </summary>
     private void ApplyTranspose(int? shift = null)
@@ -484,14 +512,15 @@ public partial class MainWindow : Window
     // ------------------------------------------------------------------ MIDI keyboard
 
     /// <summary>
-    /// The MIDI menu: the input (the keyboard played along with) and the output it sounds through:
-    /// the player's own SoundFont, or a MIDI port (a synth, or a virtual port a software synth
-    /// listens to). A port can't be both: a loopback port as input and output would feed itself.
+    /// The MIDI menu: the input (the keyboard played along with) and the MIDI port its notes are sent
+    /// to (a synth, or a virtual port a software synth listens to), if any. Whether the player sounds
+    /// the keyboard itself is apart from that (the Sound menu). A port can't be both: a loopback port
+    /// as input and output would feed itself.
     /// </summary>
     private void OnMidiButton(object sender, RoutedEventArgs e)
     {
         var menu = new ContextMenu { PlacementTarget = MidiButton, Placement = PlacementMode.Bottom };
-        menu.Items.Add(new MenuItem { Header = "Input (keyboard)", IsEnabled = false, FontWeight = FontWeights.SemiBold });
+        menu.Items.Add(new MenuItem { Header = "MIDI input (keyboard)", IsEnabled = false, FontWeight = FontWeights.SemiBold });
         var inputs = MidiConnection.InputNames();
         if (inputs.Count == 0) menu.Items.Add(new MenuItem { Header = "No MIDI keyboard found", IsEnabled = false });
         foreach (var name in inputs)
@@ -505,16 +534,16 @@ public partial class MainWindow : Window
         menu.Items.Add(none);
 
         menu.Items.Add(new Separator());
-        menu.Items.Add(new MenuItem { Header = "Output (sound)", IsEnabled = false, FontWeight = FontWeights.SemiBold });
-        var own = new MenuItem { Header = "Player's own sound (SoundFont)", IsCheckable = true, IsChecked = _midiOut is null };
-        own.Click += (_, _) => DisconnectOutput();
-        menu.Items.Add(own);
+        menu.Items.Add(new MenuItem { Header = "MIDI output (send what you play to)", IsEnabled = false, FontWeight = FontWeights.SemiBold });
+        var noOutput = new MenuItem { Header = "None", IsCheckable = true, IsChecked = _midiOut is null };
+        noOutput.Click += (_, _) => DisconnectOutput();
+        menu.Items.Add(noOutput);
         foreach (var name in MidiOutput.Names())
         {
             var item = new MenuItem
             {
                 Header = name, IsCheckable = true, IsChecked = _midiOut?.Name == name, IsEnabled = _midi?.Name != name,
-                ToolTip = "Play the keyboard through this port (moved back to the song's key when transposing)",
+                ToolTip = "Send the keyboard's notes to this port, moved back to the song's key when transposing",
             };
             item.Click += (_, _) => ConnectOutput(name, quiet: false);
             menu.Items.Add(item);
@@ -541,7 +570,6 @@ public partial class MainWindow : Window
         var old = _midiOut;
         _midiOut = output;
         old?.Dispose();
-        _synth?.AllNotesOff();
         _settings.MidiOutput = name;
         _settings.Save();
         UpdateMidiButton();
@@ -554,7 +582,6 @@ public partial class MainWindow : Window
         old?.Dispose();
         _settings.MidiOutput = null;
         _settings.Save();
-        EnsureSynth();
         UpdateMidiButton();
     }
 
@@ -570,7 +597,8 @@ public partial class MainWindow : Window
             _ => $"{input} → {output}",
         };
         MidiButton.ToolTip = (input is null ? "Choose a MIDI keyboard to play along with" : $"Playing along on {input}")
-                             + (output is null ? "" : $", sounding through {output}");
+                             + (output is null ? "" : $", sending to {output}");
+        UpdateSoundButton();
     }
 
     private void ConnectMidi(string name, bool quiet)
@@ -588,17 +616,19 @@ public partial class MainWindow : Window
                     MessageBoxButton.OK, MessageBoxImage.Warning);
             return;
         }
-        if (_midiOut is null) EnsureSynth();
+        if (_settings.KeyboardSound == true) EnsureSynth();
         _midi.Note += (note, velocity) =>
         {
             // straight from the MIDI thread: no wait for the UI
-            if (_midiOut is { } output) output.Note(note, velocity); else _synth?.Note(note, velocity);
+            _midiOut?.Note(note, velocity);
+            if (_settings.KeyboardSound == true) _synth?.Note(note, velocity);
             var at = _engine?.Position ?? 0;  // song time when the key moved
             Dispatcher.BeginInvoke(() => OnMidiNote(note, velocity, at));
         };
         _midi.Control += (command, data1, data2) =>
         {
-            if (_midiOut is { } output) output.Control(command, data1, data2); else _synth?.Control(command, data1, data2);
+            _midiOut?.Control(command, data1, data2);
+            _synth?.Control(command, data1, data2);  // also when it is off: a pedal let go meanwhile must not stick
         };
         UpdateMidiButton();
         _settings.MidiDevice = name;
@@ -606,12 +636,81 @@ public partial class MainWindow : Window
         if (_song is not null) BuildGrid(keepOffset: true);
     }
 
+    // ------------------------------------------------------------------ sound output
+
+    /// <summary>
+    /// The Sound menu: the device the song and the player's keyboard sound play through, and whether the
+    /// player sounds the keyboard at all (off: only the MIDI output does, if there is one).
+    /// </summary>
+    private void OnSoundOutputButton(object sender, RoutedEventArgs e)
+    {
+        var menu = new ContextMenu { PlacementTarget = SoundOutputButton, Placement = PlacementMode.Bottom };
+        menu.Items.Add(new MenuItem { Header = "Sound output", IsEnabled = false, FontWeight = FontWeights.SemiBold });
+        var chosen = _settings.SoundDevice;
+        void Add(string header, SoundDevice? device, bool enabled = true)
+        {
+            var item = new MenuItem { Header = header, IsCheckable = true, IsChecked = chosen == device?.Id, IsEnabled = enabled };
+            item.Click += (_, _) => ChooseSoundDevice(device);
+            menu.Items.Add(item);
+        }
+        Add("Windows default", null);
+        IReadOnlyList<SoundDevice> devices = [];
+        try { devices = SoundOutput.Devices(); }
+        catch (Exception) { }  // the audio service is not running: only the default is offered
+        foreach (var device in devices) Add(device.Name, device);
+        if (chosen is not null && devices.All(d => d.Id != chosen))
+            Add($"{_settings.SoundDeviceName} (not connected: Windows default is used)", new SoundDevice(chosen, _settings.SoundDeviceName ?? ""), enabled: false);
+        menu.Items.Add(new Separator());
+        menu.Items.Add(new MenuItem { Header = "MIDI keyboard", IsEnabled = false, FontWeight = FontWeights.SemiBold });
+        menu.Items.Add(KeyboardSoundItem());
+        menu.IsOpen = true;
+    }
+
+    private void ChooseSoundDevice(SoundDevice? device)
+    {
+        _settings.SoundDevice = device?.Id;
+        _settings.SoundDeviceName = device?.Name;
+        _settings.Save();
+        UpdateSoundOutputButton();
+        try
+        {
+            _engine?.SetDevice(device?.Id);
+            _synth?.Start(device?.Id);
+        }
+        catch (Exception ex)
+        {
+            MessageBox.Show(this, $"Could not open {device?.Name ?? "the sound output"}: {ex.Message}", "Sound output", MessageBoxButton.OK, MessageBoxImage.Warning);
+        }
+        UpdatePlayGlyph();
+    }
+
+    private void UpdateSoundOutputButton()
+        => SoundOutputButton.ToolTip = $"Sound output: {_settings.SoundDeviceName ?? "Windows default"}. Click to choose where the song and the keyboard's sound play.";
+
+    /// <summary>On/off for the player sounding the keyboard itself (in the Sound menu and on the MIDI row).</summary>
+    private MenuItem KeyboardSoundItem()
+    {
+        var item = new MenuItem
+        {
+            Header = "Play the keyboard with the player's sound", IsCheckable = true, IsChecked = _settings.KeyboardSound == true,
+            ToolTip = "Turn off when a synth on the MIDI output makes the sound, or to only have your chords judged",
+        };
+        item.Click += (_, _) =>
+        {
+            _settings.KeyboardSound = _settings.KeyboardSound != true;
+            _settings.Save();
+            if (_settings.KeyboardSound == true) EnsureSynth(); else _synth?.AllNotesOff();
+            UpdateSoundButton();
+        };
+        return item;
+    }
+
     // ------------------------------------------------------------------ keyboard sound (SoundFont)
 
     /// <summary>Opens the SoundFont and the keyboard's audio output, once; a missing font leaves the keyboard silent.</summary>
     private void EnsureSynth()
     {
-        if (_synth is not null || _settings.SoundOff) return;
+        if (_synth is not null) return;
         var font = _settings.SoundFont is { } chosen && File.Exists(chosen) ? chosen : Blooper.Tools.ToolBootstrap.DefaultSoundFont;
         if (!File.Exists(font))
         {
@@ -626,7 +725,7 @@ public partial class MainWindow : Window
             var preset = _synth.Presets.FirstOrDefault(p => p.Bank == _settings.SoundBank && p.Program == _settings.SoundProgram)
                          ?? _synth.Presets.First();
             _synth.Select(preset);
-            _synth.Start();
+            _synth.Start(_settings.SoundDevice);
             _synthError = null;
         }
         catch (Exception e)
@@ -751,24 +850,17 @@ public partial class MainWindow : Window
     private void UpdateSoundButton()
     {
         if (_soundButton is null) return;
-        var text = _synth?.Preset?.Name ?? (_settings.SoundOff ? "No sound" : "No SoundFont");
+        var on = _settings.KeyboardSound == true;
+        var text = on ? _synth?.Preset?.Name ?? "No SoundFont" : _midiOut is { } port ? $"→ {port.Name}" : "No sound";
         _soundButton.Content = new TextBlock { Text = text, FontSize = 11, TextTrimming = TextTrimming.CharacterEllipsis };
-        _soundButton.ToolTip = _synthError ?? (_synth is null ? "The keyboard makes no sound here (chords are still judged)"
-            : $"Keyboard sound: {_synth.Preset?.Name} ({_synth.FontName}). Click to change.");
+        _soundButton.ToolTip = !on ? "The player does not sound the keyboard (chords are still judged). Click to change."
+            : _synthError ?? (_synth is null ? "The keyboard makes no sound here (chords are still judged)" : $"Keyboard sound: {_synth.Preset?.Name} ({_synth.FontName}). Click to change.");
     }
 
     private void ShowSoundMenu(FrameworkElement target)
     {
         var menu = new ContextMenu { PlacementTarget = target, Placement = PlacementMode.Bottom };
-        var off = new MenuItem { Header = "No sound (only judge chords)", IsCheckable = true, IsChecked = _settings.SoundOff };
-        off.Click += (_, _) =>
-        {
-            _settings.SoundOff = !_settings.SoundOff;
-            _settings.Save();
-            if (_settings.SoundOff) { _synth?.Dispose(); _synth = null; } else EnsureSynth();
-            UpdateSoundButton();
-        };
-        menu.Items.Add(off);
+        menu.Items.Add(KeyboardSoundItem());
         if (_synth is not null)
         {
             menu.Items.Add(new Separator());
@@ -816,7 +908,7 @@ public partial class MainWindow : Window
         var dialog = new OpenFileDialog { Filter = "SoundFont (*.sf2)|*.sf2", Title = "Choose a SoundFont" };
         if (dialog.ShowDialog(this) != true) return;
         _settings.SoundFont = dialog.FileName;
-        _settings.SoundOff = false;
+        _settings.KeyboardSound = true;
         _settings.Save();
         _synth?.Dispose();
         _synth = null;
@@ -1175,9 +1267,7 @@ public partial class MainWindow : Window
         {
             if (tell)
             {
-                MessageBox.Show(this, _settings.SoundOff
-                    ? "The chords play through the keyboard's sound, which is off: turn it on (the sound button on the MIDI row, or the MIDI menu) to hear them."
-                    : _synthError ?? "The keyboard sound is not available.", "Blooper Player");
+                MessageBox.Show(this, _synthError ?? "The keyboard sound is not available.", "Blooper Player");
                 _chordPlayButton!.IsChecked = false;
             }
             return false;
@@ -1828,7 +1918,7 @@ public partial class MainWindow : Window
         FollowSections(position);
         if (_chordPlayer is { } chords)
         {
-            if (chords.Synth != _synth) UpdateChordPlayback(tell: false);  // the keyboard sound was switched or turned off
+            if (chords.Synth != _synth) UpdateChordPlayback(tell: false);  // another SoundFont was chosen
             _chordPlayer?.Update(position, _engine.IsPlaying);
         }
         var t = _context.Timeline;

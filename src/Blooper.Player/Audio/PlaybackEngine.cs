@@ -1,5 +1,4 @@
 using Blooper.Player.Song;
-using NAudio.CoreAudioApi;
 using NAudio.Wave;
 
 namespace Blooper.Player.Audio;
@@ -22,10 +21,13 @@ public sealed class PlaybackEngine : IDisposable
     private readonly StemMixer _mixer;
     private readonly TimeStretcher _stretcher;
     private IWavePlayer? _output;
+    private string? _deviceId;
     private LoopMode _loop = LoopMode.Off;
 
-    public PlaybackEngine(LoadedSong song, BarTimeline timeline)
+    /// <param name="deviceId">The sound output (null: Windows' default), opened at the first Play.</param>
+    public PlaybackEngine(LoadedSong song, BarTimeline timeline, string? deviceId = null)
     {
+        _deviceId = deviceId;
         _song = song;
         _timeline = timeline;
         _mixer = new StemMixer(song.Stems, song.SampleRate);
@@ -79,12 +81,23 @@ public sealed class PlaybackEngine : IDisposable
 
     public void Pause() => _output?.Pause();
 
+    /// <summary>Moves to another sound output (null: Windows' default), playing on from the same place.</summary>
+    public void SetDevice(string? deviceId)
+    {
+        _deviceId = deviceId;
+        if (_output is null) return;
+        var (playing, at) = (IsPlaying, Position);
+        _output.Dispose();
+        _output = null;
+        Seek(at);  // what the old output still held is played again
+        if (playing) Play();
+    }
+
     private IWavePlayer OpenOutput()
     {
         try
         {
-            var wasapi = new WasapiOut(AudioClientShareMode.Shared, useEventSync: true, WasapiLatencyMs);
-            wasapi.Init(_stretcher);  // resamples when the device runs at another rate
+            var wasapi = SoundOutput.Open(_stretcher, _deviceId, WasapiLatencyMs);
             _latencyMs = WasapiLatencyMs;
             return wasapi;
         }

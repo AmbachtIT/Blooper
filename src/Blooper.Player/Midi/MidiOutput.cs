@@ -4,7 +4,7 @@ using NAudio.Midi;
 namespace Blooper.Player.Midi;
 
 /// <summary>
-/// A MIDI output the keyboard is played through instead of the player's own sound: a hardware synth,
+/// A MIDI output the keyboard's notes are sent to, next to or instead of the player's own sound: a hardware synth,
 /// or a virtual port (Windows MIDI Services loopback, loopMIDI) that a software synth (KORG M1)
 /// listens to. Notes are shifted by <see cref="Transpose"/> (the Transpose selector's shift undone,
 /// so playing in the shown key sounds in the song's key); a held note's note-off goes to the key it
