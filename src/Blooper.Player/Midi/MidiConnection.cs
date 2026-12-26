@@ -11,6 +11,7 @@ namespace Blooper.Player.Midi;
 public sealed class MidiConnection : IDisposable
 {
     private readonly MidiIn _in;
+    private readonly ManualResetEventSlim _probeHeard = new();
 
     public string Name { get; }
 
@@ -33,9 +34,26 @@ public sealed class MidiConnection : IDisposable
         _in.Start();
     }
 
+    /// <summary>
+    /// Whether what is sent to the output comes back on this input: a loopback port (or a keyboard that
+    /// echoes its input), where passing the keys on would never end. Port names don't tell: a real
+    /// keyboard's separate in and out usually share one. Waits up to 0.3 s for a harmless message to return.
+    /// </summary>
+    public bool HearsItself(MidiOutput output)
+    {
+        _probeHeard.Reset();
+        output.SendProbe();
+        return _probeHeard.Wait(300);
+    }
+
     private void OnMessage(object? sender, MidiInMessageEventArgs e)
     {
         var raw = e.RawMessage;
+        if ((raw & 0xFFFFFF) == MidiOutput.Probe)
+        {
+            _probeHeard.Set();
+            return;  // never passed on
+        }
         var data1 = (raw >> 8) & 0x7F;
         var data2 = (raw >> 16) & 0x7F;
         switch (raw & 0xF0)

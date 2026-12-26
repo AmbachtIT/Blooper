@@ -45,6 +45,17 @@ public sealed class MidiOutput : IDisposable
         }
     }
 
+    /// <summary>
+    /// The loop check's message (<see cref="MidiConnection.HearsItself"/>): controller 119 on channel 16,
+    /// which MIDI leaves undefined, so a synth ignores it.
+    /// </summary>
+    internal const int Probe = 0xBF | 119 << 8 | 85 << 16;
+
+    internal void SendProbe()
+    {
+        lock (_lock) Send(Probe & 0xFF, Probe >> 8 & 0x7F, Probe >> 16 & 0x7F);
+    }
+
     /// <summary>Controllers (sustain pedal, modulation) and pitch bend, passed on as they are.</summary>
     public void Control(int command, int data1, int data2)
     {

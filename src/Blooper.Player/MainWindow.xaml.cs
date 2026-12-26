@@ -514,8 +514,8 @@ public partial class MainWindow : Window
     /// <summary>
     /// The MIDI menu: the input (the keyboard played along with) and the MIDI port its notes are sent
     /// to (a synth, or a virtual port a software synth listens to), if any. Whether the player sounds
-    /// the keyboard itself is apart from that (the Sound menu). A port can't be both: a loopback port
-    /// as input and output would feed itself.
+    /// the keyboard itself is apart from that (the Sound menu). A keyboard with its own sound can be
+    /// both; a loopback, which would feed itself, is found by a test when connecting.
     /// </summary>
     private void OnMidiButton(object sender, RoutedEventArgs e)
     {
@@ -525,7 +525,7 @@ public partial class MainWindow : Window
         if (inputs.Count == 0) menu.Items.Add(new MenuItem { Header = "No MIDI keyboard found", IsEnabled = false });
         foreach (var name in inputs)
         {
-            var item = new MenuItem { Header = name, IsCheckable = true, IsChecked = _midi?.Name == name, IsEnabled = _midiOut?.Name != name };
+            var item = new MenuItem { Header = name, IsCheckable = true, IsChecked = _midi?.Name == name };
             item.Click += (_, _) => ConnectMidi(name, quiet: false);
             menu.Items.Add(item);
         }
@@ -542,8 +542,11 @@ public partial class MainWindow : Window
         {
             var item = new MenuItem
             {
-                Header = name, IsCheckable = true, IsChecked = _midiOut?.Name == name, IsEnabled = _midi?.Name != name,
-                ToolTip = "Send the keyboard's notes to this port, moved back to the song's key when transposing",
+                Header = name, IsCheckable = true, IsChecked = _midiOut?.Name == name,
+                ToolTip = "Send the keyboard's notes to this port, moved back to the song's key when transposing"
+                          + (_midi?.Name == name
+                              ? ".\nThis is the keyboard you play on: turn Local Control off in its settings, or it sounds every key twice\n(once by itself, once from the player). Without transposing you don't need this output."
+                              : ""),
             };
             item.Click += (_, _) => ConnectOutput(name, quiet: false);
             menu.Items.Add(item);
@@ -554,7 +557,6 @@ public partial class MainWindow : Window
     private void ConnectOutput(string name, bool quiet)
     {
         if (_midiOut?.Name == name) return;
-        if (_midi?.Name == name) return;  // a loopback port would feed itself
         MidiOutput output;
         try
         {
@@ -567,6 +569,12 @@ public partial class MainWindow : Window
                     MessageBoxButton.OK, MessageBoxImage.Warning);
             return;
         }
+        if (_midi?.HearsItself(output) == true)
+        {
+            output.Dispose();
+            if (!quiet) ShowLoopMessage(_midi.Name, name);
+            return;
+        }
         var old = _midiOut;
         _midiOut = output;
         old?.Dispose();
@@ -574,6 +582,10 @@ public partial class MainWindow : Window
         _settings.Save();
         UpdateMidiButton();
     }
+
+    private void ShowLoopMessage(string input, string output)
+        => MessageBox.Show(this, $"What is sent to {output} comes straight back on {input}, so every key would repeat for ever. "
+                                 + "The MIDI output is off; choose another port for it.", "MIDI", MessageBoxButton.OK, MessageBoxImage.Warning);
 
     private void DisconnectOutput()
     {
@@ -615,6 +627,11 @@ public partial class MainWindow : Window
                 MessageBox.Show(this, $"Could not open {name}: {ex.Message}\n\nIs another program using it?", "MIDI",
                     MessageBoxButton.OK, MessageBoxImage.Warning);
             return;
+        }
+        if (_midiOut is { } output && _midi.HearsItself(output))  // before any key is passed on
+        {
+            DisconnectOutput();
+            if (!quiet) ShowLoopMessage(name, output.Name);
         }
         if (_settings.KeyboardSound == true) EnsureSynth();
         _midi.Note += (note, velocity) =>
