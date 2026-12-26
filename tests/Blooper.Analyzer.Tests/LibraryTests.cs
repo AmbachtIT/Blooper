@@ -439,7 +439,7 @@ public class SongBundleTests
                 await using (var stem = zip.CreateEntry("stems/vocals.flac").Open()) stem.Write([1, 2, 3]);
             }
 
-            var renamed = manifest with { Chapters = [chapter with { Name = "Chorus" }] };
+            var renamed = manifest with { Chapters = [chapter with { Name = "Chorus" }], Transpose = -3 };
             var target = Path.Combine(dir, "b.bloop");
             await SongBundle.SaveAnalysisAsync(source, renamed, target);
 
@@ -447,6 +447,7 @@ public class SongBundleTests
             var loaded = await SongBundle.ReadAnalysisAsync(saved);
             Assert.Equal("Chorus", loaded.Chapters[0].DisplayName);
             Assert.Equal("A", loaded.Chapters[0].Label);
+            Assert.Equal(-3, loaded.Transpose);
             using var bytes = new MemoryStream();
             await using (var stem = saved.GetEntry("stems/vocals.flac")!.Open()) await stem.CopyToAsync(bytes);
             Assert.Equal(new byte[] { 1, 2, 3 }, bytes.ToArray());

@@ -40,6 +40,9 @@ public sealed class LoadedSong
     public required AnalysisManifest Manifest { get; set; }
     public required IReadOnlyList<StemAudio> Stems { get; init; }
 
+    /// <summary>The key chosen for the song (<see cref="AnalysisManifest.Transpose"/>), apart from the manifest: undoing a chord edit leaves it.</summary>
+    public int? Transpose { get; set; }
+
     public int SampleRate => Stems.Count > 0 ? Stems[0].SampleRate : 44100;
     public long Frames => Stems.Count > 0 ? Stems.Max(s => s.Frames) : 0;
     public double Duration => Math.Max(Frames / (double)SampleRate, Manifest.Source.Duration.TotalSeconds);
@@ -80,7 +83,7 @@ public sealed class LoadedSong
         }
         ct.ThrowIfCancellationRequested();
         progress?.Report(new LoadProgress("Drawing the song", 1));
-        return new LoadedSong { BundlePath = bundlePath, Info = info, Manifest = manifest, Stems = stems };
+        return new LoadedSong { BundlePath = bundlePath, Info = info, Manifest = manifest, Stems = stems, Transpose = manifest.Transpose };
     }
 
     private static void Decode(string flac, string wav, CancellationToken ct) => WritePartial(wav, partial =>

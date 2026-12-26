@@ -206,7 +206,8 @@ static async Task<CatalogEntry> AnalyzeIntoFolderAsync(string source, string rel
             && await SongInfo.DecodeErrorsAsync(source) is { } decodeError)
             throw new InvalidOperationException(
                 $"source file damaged: decoded {decodedSeconds:F0} s of {claimed:F0} s ({decodeError})");
-        manifest = SectionNamer.Name(CarryEditedChords(CarrySectionNames(manifest, earlier, log), earlier, log), title);
+        manifest = SectionNamer.Name(CarryEditedChords(CarrySectionNames(manifest, earlier, log), earlier, log), title)
+            with { Transpose = earlier?.Transpose };
         var stems = await new SongExporter(log).ExportAsync(manifest, outDir, artist, title);
         await AddSoundsAsync(outDir, log);
         await SongBundle.EnsureInFolderAsync(outDir, artist, title, rel, md5, source, force: true);

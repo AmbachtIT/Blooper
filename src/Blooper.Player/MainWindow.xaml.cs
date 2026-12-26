@@ -169,6 +169,7 @@ public partial class MainWindow : Window
             _song = song;
             _context = context;
             _open = null;
+            if (_settings.Transpositions.TryGetValue(SongKey, out var chosen)) song.Transpose ??= chosen;  // chosen before the .bloop held it
             ApplyTranspose();
             _engine = new PlaybackEngine(song, _context.Timeline, _settings.SoundDevice);
             _engine.Speed = _settings.Speeds.TryGetValue(SongKey, out var speed) ? speed : 1;
@@ -272,6 +273,7 @@ public partial class MainWindow : Window
         try
         {
             await SaveAsync(dialog.FileName);
+            KeySaved(_song);
             _song.BundlePath = dialog.FileName;
             _dirty = false;
             UpdateTitle();
@@ -290,16 +292,26 @@ public partial class MainWindow : Window
     private async Task SaveAsync(string target)
     {
         var song = _song!;
+        var manifest = song.Manifest with { Transpose = song.Transpose };
         var folderAnalysis = Path.Combine(Path.GetDirectoryName(song.BundlePath)!, SongExporter.AnalysisFile);
         if (string.Equals(Path.GetFullPath(target), Path.GetFullPath(song.BundlePath), StringComparison.OrdinalIgnoreCase)
             && File.Exists(folderAnalysis))
         {
             var partial = folderAnalysis + ".partial";
             await using (var stream = File.Create(partial))
-                await Blooper.Analyzer.Pipeline.ManifestWriter.SerializeAsync(song.Manifest, stream);
+                await Blooper.Analyzer.Pipeline.ManifestWriter.SerializeAsync(manifest, stream);
             File.Move(partial, folderAnalysis, overwrite: true);
         }
-        await SongBundle.SaveAnalysisAsync(song.BundlePath, song.Manifest, target);
+        await SongBundle.SaveAnalysisAsync(song.BundlePath, manifest, target);
+    }
+
+    /// <summary>The .bloop holds the song's key now: the settings need not (<see cref="PlayerSettings.Transpositions"/>), and songs without one open like it.</summary>
+    private void KeySaved(LoadedSong song)
+    {
+        if (song.Transpose is not { } shift) return;
+        _settings.Transpositions.Remove($"{song.Info.Artist} - {song.Info.Title}");
+        _settings.Transpose = shift != 0 && shift == ChordSheet.WhiteKeyShift(song.Manifest);
+        _settings.Save();
     }
 
     /// <summary>
@@ -309,13 +321,13 @@ public partial class MainWindow : Window
     private bool ConfirmDiscard()
     {
         if (!_dirty || _song is null) return true;
-        var answer = MessageBox.Show(this, "The song has changed (section names or chords). Save it first?", "Blooper Player",
+        var answer = MessageBox.Show(this, "The song has changed (key, section names or chords). Save it first?", "Blooper Player",
             MessageBoxButton.YesNoCancel, MessageBoxImage.Question);
         if (answer == MessageBoxResult.Cancel) return false;
         if (answer == MessageBoxResult.Yes)
         {
             // on the thread pool: waiting here for awaits that resume on this thread would hang
-            try { Task.Run(() => SaveAsync(_song.BundlePath)).GetAwaiter().GetResult(); }
+            try { Task.Run(() => SaveAsync(_song.BundlePath)).GetAwaiter().GetResult(); KeySaved(_song); }
             catch (Exception ex) { MessageBox.Show(this, ex.Message, "Could not save"); return false; }
             _dirty = false;
         }
@@ -354,17 +366,16 @@ public partial class MainWindow : Window
     {
         var white = ChordSheet.WhiteKeyShift(_song!.Manifest);
         if (_forcedShift is { } forced) return forced == int.MaxValue ? white : forced;
-        if (_settings.Transpositions.TryGetValue(SongKey, out var shift)) return Math.Clamp(shift, -6, 6);
+        if (_song.Transpose is { } shift) return Math.Clamp(shift, -6, 6);
         return _settings.Transpose ? white : 0;
     }
 
     private void ChooseShift(int shift)
     {
-        if (_song is null) return;
-        if (shift == 0) _settings.Transpositions.Remove(SongKey); else _settings.Transpositions[SongKey] = shift;
-        var white = ChordSheet.WhiteKeyShift(_song.Manifest);
-        _settings.Transpose = shift != 0 && shift == white;
-        _settings.Save();
+        if (_song is null || shift == _shift) return;
+        _song.Transpose = shift;  // saved with the song, as its other changes
+        _dirty = true;
+        UpdateTitle();
         ApplyTranspose(shift);
     }
 

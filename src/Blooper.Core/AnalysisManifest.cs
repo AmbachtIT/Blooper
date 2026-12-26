@@ -35,6 +35,10 @@ public sealed record AnalysisManifest(
     /// Analyzing the song again keeps edited chords instead of recognizing them anew.</summary>
     public DateTimeOffset? ChordsEdited { get; init; }
 
+    /// <summary>Semitones (-6..+6) the player shows the song moved by, as chosen there (0: its own key); null if never chosen.
+    /// Everything in the analysis stays in the song's own key.</summary>
+    public int? Transpose { get; init; }
+
     /// <summary>The sung melody, where it could be detected with confidence; null without vocals.</summary>
     public Melody? Melody { get; init; }
 

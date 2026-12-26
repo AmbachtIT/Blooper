@@ -24,10 +24,13 @@ public sealed class PlayerSettings
     /// <summary>The player sounds the keyboard itself (SoundFont). Load fills it in for settings from before it existed.</summary>
     public bool? KeyboardSound { get; set; }
 
-    /// <summary>Open songs moved to C major / A minor (the last song was played there).</summary>
+    /// <summary>Open songs moved to C major / A minor (the last song saved with a key was).</summary>
     public bool Transpose { get; set; }
 
-    /// <summary>Semitones each song is shown moved by ("Artist - Title"), as last chosen.</summary>
+    /// <summary>
+    /// Semitones songs are shown moved by ("Artist - Title"), from before their .bloop held it: used where the .bloop has none,
+    /// and taken out when the song is saved. Nothing is added any more.
+    /// </summary>
     public Dictionary<string, int> Transpositions { get; set; } = [];
 
     /// <summary>Playback speed per song ("Artist - Title"), as last chosen; songs not listed play at 1.</summary>

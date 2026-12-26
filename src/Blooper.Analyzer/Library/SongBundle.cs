@@ -171,25 +171,33 @@ public static partial class SongBundle
     public static async Task SaveAnalysisAsync(string bundlePath, AnalysisManifest manifest, string targetPath, CancellationToken ct = default)
     {
         var partial = targetPath + ".partial";
-        using (var source = ZipFile.OpenRead(bundlePath))
+        try
         {
-            ReadInfo(source);
-            await using var stream = File.Create(partial);
-            using var zip = new ZipArchive(stream, ZipArchiveMode.Create);
-            foreach (var entry in source.Entries)
+            using (var source = ZipFile.OpenRead(bundlePath))
             {
-                if (entry.FullName == SongExporter.AnalysisFile) continue;
-                var copy = zip.CreateEntry(entry.FullName,
-                    entry.FullName.StartsWith(SongExporter.StemsFolder + "/", StringComparison.Ordinal) || entry.FullName.StartsWith(SourceFolder + "/", StringComparison.Ordinal)
-                        ? CompressionLevel.NoCompression : CompressionLevel.Optimal);
-                await using var from = entry.Open();
-                await using var to = copy.Open();
-                await from.CopyToAsync(to, ct);
+                ReadInfo(source);
+                await using var stream = File.Create(partial);
+                using var zip = new ZipArchive(stream, ZipArchiveMode.Create);
+                foreach (var entry in source.Entries)
+                {
+                    if (entry.FullName == SongExporter.AnalysisFile) continue;
+                    var copy = zip.CreateEntry(entry.FullName,
+                        entry.FullName.StartsWith(SongExporter.StemsFolder + "/", StringComparison.Ordinal) || entry.FullName.StartsWith(SourceFolder + "/", StringComparison.Ordinal)
+                            ? CompressionLevel.NoCompression : CompressionLevel.Optimal);
+                    await using var from = entry.Open();
+                    await using var to = copy.Open();
+                    await from.CopyToAsync(to, ct);
+                }
+                await using var analysis = zip.CreateEntry(SongExporter.AnalysisFile, CompressionLevel.Optimal).Open();
+                await ManifestWriter.SerializeAsync(manifest, analysis, ct);
             }
-            await using var analysis = zip.CreateEntry(SongExporter.AnalysisFile, CompressionLevel.Optimal).Open();
-            await ManifestWriter.SerializeAsync(manifest, analysis, ct);
+            File.Move(partial, targetPath, overwrite: true);
         }
-        File.Move(partial, targetPath, overwrite: true);
+        catch
+        {
+            File.Delete(partial);  // a read-only bundle, a full disk
+            throw;
+        }
     }
 
     /// <summary>Reads analysis.json from a bundle.</summary>
