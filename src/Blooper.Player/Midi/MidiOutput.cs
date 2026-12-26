@@ -1,5 +1,6 @@
 using NAudio;
 using NAudio.Midi;
+using Blooper.Core.Sounds;
 
 namespace Blooper.Player.Midi;
 
@@ -8,13 +9,17 @@ namespace Blooper.Player.Midi;
 /// or a virtual port (Windows MIDI Services loopback, loopMIDI) that a software synth (KORG M1)
 /// listens to. Notes are shifted by <see cref="Transpose"/> (the Transpose selector's shift undone,
 /// so playing in the shown key sounds in the song's key); a held note's note-off goes to the key it
-/// sounded as, even when the shift changed meanwhile. Sends on channel 1.
+/// sounded as, even when the shift changed meanwhile. Sends on channel 1, or on the channel of the
+/// instrument whose sound was chosen (<see cref="Select"/>).
 /// </summary>
 public sealed class MidiOutput : IDisposable
 {
-    private readonly MidiOut _out;
+    private readonly MidiOut? _out;
+    private readonly Action<int> _send;
     private readonly object _lock = new();
     private readonly Dictionary<int, int> _sounding = [];  // played key -> key sent
+    private int _channel;
+    private bool _drums;  // every key is another drum: not transposed
 
     public string Name { get; }
 
@@ -30,6 +35,40 @@ public sealed class MidiOutput : IDisposable
         if (index < 0) throw new InvalidOperationException($"MIDI output {name} is not connected");
         Name = name;
         _out = new MidiOut(index);
+        _send = _out.Send;
+    }
+
+    /// <summary>An output that hands its messages (status, data 1 and data 2, lowest byte first) to a function, to check them.</summary>
+    internal MidiOutput(string name, Action<int> send)
+    {
+        Name = name;
+        _send = send;
+    }
+
+    /// <summary>Chooses an instrument's sound (bank select, then program change); what is played goes to its channel from now on.</summary>
+    public void Select(InstrumentPreset instrument, InstrumentTone tone)
+    {
+        lock (_lock)
+        {
+            AllNotesOff();
+            _channel = instrument.Channel;
+            _drums = tone.IsDrumKit;
+            Send(0xB0, 0, tone.Msb);
+            Send(0xB0, 32, tone.Lsb);
+            Send(0xC0, tone.Program, 0);
+        }
+    }
+
+    /// <summary>Back to channel 1, with whatever sound the other side has there.</summary>
+    public void LeaveSound()
+    {
+        lock (_lock)
+        {
+            if (_channel == 0 && !_drums) return;
+            AllNotesOff();
+            _channel = 0;
+            _drums = false;
+        }
     }
 
     /// <summary>A key from the keyboard (MIDI thread): velocity 0 is a key going up.</summary>
@@ -39,7 +78,7 @@ public sealed class MidiOutput : IDisposable
         {
             if (_sounding.Remove(key, out var old)) Send(0x80, old, 0);
             if (velocity <= 0) return;
-            var sent = Math.Clamp(key + Transpose, 0, 127);
+            var sent = Math.Clamp(key + (_drums ? 0 : Transpose), 0, 127);
             _sounding[key] = sent;
             Send(0x90, sent, velocity);
         }
@@ -53,7 +92,7 @@ public sealed class MidiOutput : IDisposable
 
     internal void SendProbe()
     {
-        lock (_lock) Send(Probe & 0xFF, Probe >> 8 & 0x7F, Probe >> 16 & 0x7F);
+        lock (_lock) SendRaw(Probe);
     }
 
     /// <summary>Controllers (sustain pedal, modulation) and pitch bend, passed on as they are.</summary>
@@ -74,14 +113,17 @@ public sealed class MidiOutput : IDisposable
     }
 
     private void Send(int command, int data1, int data2)
+        => SendRaw(command | _channel | (data1 & 0x7F) << 8 | (data2 & 0x7F) << 16);
+
+    private void SendRaw(int message)
     {
-        try { _out.Send(command | (data1 & 0x7F) << 8 | (data2 & 0x7F) << 16); }
+        try { _send(message); }
         catch (MmException) { }  // the port went away: the keyboard just stops sounding
     }
 
     public void Dispose()
     {
         AllNotesOff();
-        _out.Dispose();
+        _out?.Dispose();
     }
 }

@@ -535,6 +535,15 @@ public partial class MainWindow : Window
 
         menu.Items.Add(new Separator());
         menu.Items.Add(new MenuItem { Header = "MIDI output (send what you play to)", IsEnabled = false, FontWeight = FontWeights.SemiBold });
+        AddOutputItems(menu);
+        menu.Items.Add(new Separator());
+        menu.Items.Add(SoundBrowserItem());
+        menu.IsOpen = true;
+    }
+
+    /// <summary>The MIDI outputs to choose from (the MIDI menu and the sound browser).</summary>
+    internal void AddOutputItems(ContextMenu menu)
+    {
         var noOutput = new MenuItem { Header = "None", IsCheckable = true, IsChecked = _midiOut is null };
         noOutput.Click += (_, _) => DisconnectOutput();
         menu.Items.Add(noOutput);
@@ -551,7 +560,6 @@ public partial class MainWindow : Window
             item.Click += (_, _) => ConnectOutput(name, quiet: false);
             menu.Items.Add(item);
         }
-        menu.IsOpen = true;
     }
 
     private void ConnectOutput(string name, bool quiet)
@@ -578,6 +586,7 @@ public partial class MainWindow : Window
         var old = _midiOut;
         _midiOut = output;
         old?.Dispose();
+        ApplyOutputTone();
         _settings.MidiOutput = name;
         _settings.Save();
         UpdateMidiButton();
@@ -592,6 +601,7 @@ public partial class MainWindow : Window
         var old = _midiOut;
         _midiOut = null;
         old?.Dispose();
+        ApplyOutputTone();
         _settings.MidiOutput = null;
         _settings.Save();
         UpdateMidiButton();
@@ -611,6 +621,7 @@ public partial class MainWindow : Window
         MidiButton.ToolTip = (input is null ? "Choose a MIDI keyboard to play along with" : $"Playing along on {input}")
                              + (output is null ? "" : $", sending to {output}");
         UpdateSoundButton();
+        _soundBrowser?.Refresh();
     }
 
     private void ConnectMidi(string name, bool quiet)
@@ -680,6 +691,7 @@ public partial class MainWindow : Window
         menu.Items.Add(new Separator());
         menu.Items.Add(new MenuItem { Header = "MIDI keyboard", IsEnabled = false, FontWeight = FontWeights.SemiBold });
         menu.Items.Add(KeyboardSoundItem());
+        menu.Items.Add(SoundBrowserItem());
         menu.IsOpen = true;
     }
 
@@ -712,13 +724,7 @@ public partial class MainWindow : Window
             Header = "Play the keyboard with the player's sound", IsCheckable = true, IsChecked = _settings.KeyboardSound == true,
             ToolTip = "Turn off when a synth on the MIDI output makes the sound, or to only have your chords judged",
         };
-        item.Click += (_, _) =>
-        {
-            _settings.KeyboardSound = _settings.KeyboardSound != true;
-            _settings.Save();
-            if (_settings.KeyboardSound == true) EnsureSynth(); else _synth?.AllNotesOff();
-            UpdateSoundButton();
-        };
+        item.Click += (_, _) => SetKeyboardSound(!KeyboardSoundOn);
         return item;
     }
 
@@ -859,7 +865,7 @@ public partial class MainWindow : Window
     private FrameworkElement SoundButton()
     {
         _soundButton = new Button { Padding = new Thickness(6, 2, 6, 2), Margin = new Thickness(0), VerticalAlignment = VerticalAlignment.Top, MaxWidth = 118 };
-        _soundButton.Click += (_, _) => ShowSoundMenu(_soundButton);
+        _soundButton.Click += (_, _) => ShowSoundBrowser();
         UpdateSoundButton();
         return _soundButton;
     }
@@ -868,45 +874,11 @@ public partial class MainWindow : Window
     {
         if (_soundButton is null) return;
         var on = _settings.KeyboardSound == true;
-        var text = on ? _synth?.Preset?.Name ?? "No SoundFont" : _midiOut is { } port ? $"→ {port.Name}" : "No sound";
+        var text = on ? _synth?.Preset?.Name ?? "No SoundFont" : OutputTone is { } tone ? $"→ {tone.Name}" : _midiOut is { } port ? $"→ {port.Name}" : "No sound";
         _soundButton.Content = new TextBlock { Text = text, FontSize = 11, TextTrimming = TextTrimming.CharacterEllipsis };
-        _soundButton.ToolTip = !on ? "The player does not sound the keyboard (chords are still judged). Click to change."
+        _soundButton.ToolTip = !on && OutputTone is { } sent ? $"Keyboard sound: {sent.Name} on {_midiOut?.Name}. Click to change."
+            : !on ? "The player does not sound the keyboard (chords are still judged). Click to change."
             : _synthError ?? (_synth is null ? "The keyboard makes no sound here (chords are still judged)" : $"Keyboard sound: {_synth.Preset?.Name} ({_synth.FontName}). Click to change.");
-    }
-
-    private void ShowSoundMenu(FrameworkElement target)
-    {
-        var menu = new ContextMenu { PlacementTarget = target, Placement = PlacementMode.Bottom };
-        menu.Items.Add(KeyboardSoundItem());
-        if (_synth is not null)
-        {
-            menu.Items.Add(new Separator());
-            foreach (var family in _synth.Presets.GroupBy(p => p.Family))
-            {
-                var sub = new MenuItem { Header = family.Key };
-                foreach (var preset in family)
-                {
-                    var item = new MenuItem { Header = preset.Name, IsCheckable = true, IsChecked = preset == _synth.Preset };
-                    item.Click += (_, _) => SelectSound(preset);
-                    sub.Items.Add(item);
-                }
-                menu.Items.Add(sub);
-            }
-            menu.Items.Add(new Separator());
-            var volume = new Slider { Minimum = 0, Maximum = 1, Value = _synth.Volume, Width = 140, Focusable = false };
-            volume.ValueChanged += (_, e) =>
-            {
-                if (_synth is not null) _synth.Volume = (float)e.NewValue;
-                _settings.SoundVolume = e.NewValue;
-            };
-            menu.Closed += (_, _) => _settings.Save();
-            menu.Items.Add(new MenuItem { Header = new StackPanel { Orientation = Orientation.Horizontal, Children = { new TextBlock { Text = "Volume", Width = 56, VerticalAlignment = VerticalAlignment.Center }, volume } }, StaysOpenOnClick = true });
-        }
-        menu.Items.Add(new Separator());
-        var choose = new MenuItem { Header = "Choose SoundFont…" };
-        choose.Click += (_, _) => ChooseSoundFont();
-        menu.Items.Add(choose);
-        menu.IsOpen = true;
     }
 
     /// <summary>Makes a preset the keyboard's sound (from the menu, or a section's suggestion).</summary>
@@ -918,9 +890,10 @@ public partial class MainWindow : Window
         _settings.SoundProgram = preset.Program;
         _settings.Save();
         UpdateSoundButton();
+        _soundBrowser?.Refresh();
     }
 
-    private void ChooseSoundFont()
+    internal void ChooseSoundFont()
     {
         var dialog = new OpenFileDialog { Filter = "SoundFont (*.sf2)|*.sf2", Title = "Choose a SoundFont" };
         if (dialog.ShowDialog(this) != true) return;
@@ -931,6 +904,7 @@ public partial class MainWindow : Window
         _synth = null;
         EnsureSynth();
         UpdateSoundButton();
+        _soundBrowser?.Refresh();
         if (_song is not null) InvalidateLanes();
     }
 

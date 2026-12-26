@@ -9,7 +9,7 @@ namespace Blooper.Player;
 /// BlooperPlayer [file.bloop] opens the player (with that song).
 /// BlooperPlayer --snapshot out.txt file.bloop 0 --scroll-bench times full-screen scrolling instead.
 /// BlooperPlayer --snapshot out.png file.bloop [seconds] [--edit] [--width=1000] renders the window (in edit mode) with the song at that
-/// position to a PNG and exits (to check the layout without a screen).
+/// position to a PNG and exits (to check the layout without a screen); --sounds[=tag] [--roland|--gm] renders the sound browser.
 /// </summary>
 public partial class App : Application
 {
@@ -53,6 +53,23 @@ public partial class App : Application
                 var png = new PngBitmapEncoder();
                 png.Frames.Add(BitmapFrame.Create(image));
                 await using (var file = File.Create(args[1])) png.Save(file);
+                Shutdown();
+                return;
+            }
+            if (flags.FirstOrDefault(f => f.StartsWith("--sounds", StringComparison.Ordinal)) is { } sounds)
+            {
+                // the sound browser, rendered alone: --sounds, --sounds=pad (filtered by a tag); with --roland the FP-60X's, with --gm General MIDI's
+                var browser = window.ShowSoundBrowser(flags.Contains("--roland") ? Blooper.Core.Sounds.InstrumentPreset.RolandFp60X
+                    : flags.Contains("--gm") ? Blooper.Core.Sounds.InstrumentPreset.GeneralMidi : null);
+                if (sounds.Length > 9) browser.ChooseTag(sounds[9..]);
+                browser.UpdateLayout();
+                await Dispatcher.InvokeAsync(() => { }, System.Windows.Threading.DispatcherPriority.ApplicationIdle);
+                var view = (FrameworkElement)browser.Content;
+                var picture = new RenderTargetBitmap((int)view.ActualWidth, (int)view.ActualHeight, 96, 96, PixelFormats.Pbgra32);
+                picture.Render(view);
+                var encoded = new PngBitmapEncoder();
+                encoded.Frames.Add(BitmapFrame.Create(picture));
+                await using (var file = File.Create(args[1])) encoded.Save(file);
                 Shutdown();
                 return;
             }

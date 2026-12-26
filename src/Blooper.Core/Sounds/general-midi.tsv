@@ -1,0 +1,129 @@
+# The 128 melodic sounds of General MIDI level 1: family, name, bank select MSB, LSB, program (1-128).
+Piano	Acoustic Grand Piano	0	0	1
+Piano	Bright Acoustic Piano	0	0	2
+Piano	Electric Grand Piano	0	0	3
+Piano	Honky-tonk Piano	0	0	4
+Piano	Electric Piano 1	0	0	5
+Piano	Electric Piano 2	0	0	6
+Piano	Harpsichord	0	0	7
+Piano	Clavinet	0	0	8
+Chromatic percussion	Celesta	0	0	9
+Chromatic percussion	Glockenspiel	0	0	10
+Chromatic percussion	Music Box	0	0	11
+Chromatic percussion	Vibraphone	0	0	12
+Chromatic percussion	Marimba	0	0	13
+Chromatic percussion	Xylophone	0	0	14
+Chromatic percussion	Tubular Bells	0	0	15
+Chromatic percussion	Dulcimer	0	0	16
+Organ	Drawbar Organ	0	0	17
+Organ	Percussive Organ	0	0	18
+Organ	Rock Organ	0	0	19
+Organ	Church Organ	0	0	20
+Organ	Reed Organ	0	0	21
+Organ	Accordion	0	0	22
+Organ	Harmonica	0	0	23
+Organ	Tango Accordion	0	0	24
+Guitar	Nylon String Guitar	0	0	25
+Guitar	Steel String Guitar	0	0	26
+Guitar	Jazz Guitar	0	0	27
+Guitar	Clean Electric Guitar	0	0	28
+Guitar	Muted Electric Guitar	0	0	29
+Guitar	Overdriven Guitar	0	0	30
+Guitar	Distortion Guitar	0	0	31
+Guitar	Guitar Harmonics	0	0	32
+Bass	Acoustic Bass	0	0	33
+Bass	Fingered Electric Bass	0	0	34
+Bass	Picked Electric Bass	0	0	35
+Bass	Fretless Bass	0	0	36
+Bass	Slap Bass 1	0	0	37
+Bass	Slap Bass 2	0	0	38
+Bass	Synth Bass 1	0	0	39
+Bass	Synth Bass 2	0	0	40
+Strings	Violin	0	0	41
+Strings	Viola	0	0	42
+Strings	Cello	0	0	43
+Strings	Contrabass	0	0	44
+Strings	Tremolo Strings	0	0	45
+Strings	Pizzicato Strings	0	0	46
+Strings	Orchestral Harp	0	0	47
+Strings	Timpani	0	0	48
+Ensemble	String Ensemble 1	0	0	49
+Ensemble	String Ensemble 2	0	0	50
+Ensemble	Synth Strings 1	0	0	51
+Ensemble	Synth Strings 2	0	0	52
+Ensemble	Choir Aahs	0	0	53
+Ensemble	Voice Oohs	0	0	54
+Ensemble	Synth Voice	0	0	55
+Ensemble	Orchestra Hit	0	0	56
+Brass	Trumpet	0	0	57
+Brass	Trombone	0	0	58
+Brass	Tuba	0	0	59
+Brass	Muted Trumpet	0	0	60
+Brass	French Horn	0	0	61
+Brass	Brass Section	0	0	62
+Brass	Synth Brass 1	0	0	63
+Brass	Synth Brass 2	0	0	64
+Reed	Soprano Sax	0	0	65
+Reed	Alto Sax	0	0	66
+Reed	Tenor Sax	0	0	67
+Reed	Baritone Sax	0	0	68
+Reed	Oboe	0	0	69
+Reed	English Horn	0	0	70
+Reed	Bassoon	0	0	71
+Reed	Clarinet	0	0	72
+Pipe	Piccolo	0	0	73
+Pipe	Flute	0	0	74
+Pipe	Recorder	0	0	75
+Pipe	Pan Flute	0	0	76
+Pipe	Blown Bottle	0	0	77
+Pipe	Shakuhachi	0	0	78
+Pipe	Whistle	0	0	79
+Pipe	Ocarina	0	0	80
+Synth lead	Square Lead	0	0	81
+Synth lead	Sawtooth Lead	0	0	82
+Synth lead	Calliope Lead	0	0	83
+Synth lead	Chiff Lead	0	0	84
+Synth lead	Charang Lead	0	0	85
+Synth lead	Voice Lead	0	0	86
+Synth lead	Fifths Lead	0	0	87
+Synth lead	Bass + Lead	0	0	88
+Synth pad	New Age Pad	0	0	89
+Synth pad	Warm Pad	0	0	90
+Synth pad	Polysynth Pad	0	0	91
+Synth pad	Choir Pad	0	0	92
+Synth pad	Bowed Pad	0	0	93
+Synth pad	Metallic Pad	0	0	94
+Synth pad	Halo Pad	0	0	95
+Synth pad	Sweep Pad	0	0	96
+Synth effects	Rain	0	0	97
+Synth effects	Soundtrack	0	0	98
+Synth effects	Crystal	0	0	99
+Synth effects	Atmosphere	0	0	100
+Synth effects	Brightness	0	0	101
+Synth effects	Goblins	0	0	102
+Synth effects	Echoes	0	0	103
+Synth effects	Sci-fi	0	0	104
+Ethnic	Sitar	0	0	105
+Ethnic	Banjo	0	0	106
+Ethnic	Shamisen	0	0	107
+Ethnic	Koto	0	0	108
+Ethnic	Kalimba	0	0	109
+Ethnic	Bagpipe	0	0	110
+Ethnic	Fiddle	0	0	111
+Ethnic	Shanai	0	0	112
+Percussive	Tinkle Bell	0	0	113
+Percussive	Agogo	0	0	114
+Percussive	Steel Drums	0	0	115
+Percussive	Woodblock	0	0	116
+Percussive	Taiko Drum	0	0	117
+Percussive	Melodic Tom	0	0	118
+Percussive	Synth Drum	0	0	119
+Percussive	Reverse Cymbal	0	0	120
+Sound effects	Guitar Fret Noise	0	0	121
+Sound effects	Breath Noise	0	0	122
+Sound effects	Seashore	0	0	123
+Sound effects	Bird Tweet	0	0	124
+Sound effects	Telephone Ring	0	0	125
+Sound effects	Helicopter	0	0	126
+Sound effects	Applause	0	0	127
+Sound effects	Gunshot	0	0	128

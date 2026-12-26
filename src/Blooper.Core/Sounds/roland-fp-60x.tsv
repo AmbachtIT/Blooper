@@ -1,0 +1,360 @@
+# Roland FP-60X tones: section, name, bank select MSB, LSB, program (1-128).
+# From Roland's "MIDI Implementation, Model FP-90X/FP-60X", Aug. 1 2021, version 1.00, "4. Tone List".
+Piano	Concert Piano	0	68	1
+Piano	Ballad Piano	16	67	1
+Piano	Mellow Piano	4	64	1
+Piano	Bright Piano	8	66	2
+Piano	Upright Piano	16	64	1
+Piano	Mellow Upright	1	65	1
+Piano	Bright Upright	1	66	1
+Piano	Rock Piano	8	64	3
+Piano	Ragtime Piano	0	64	4
+Piano	Bright Forte	2	66	1
+Piano	SA Piano	8	71	3
+Piano	JD Piano	8	69	2
+Piano	70's E.Grand	8	72	3
+Piano	Magical Piano	47	65	3
+Piano	Harpsichord	0	67	7
+Piano	Harpsi 8'+4'	8	67	7
+E.Piano	1976SuitCase	8	71	5
+E.Piano	Tine EP Lite	8	70	5
+E.Piano	ModifiedDyno	16	70	5
+E.Piano	VR EP 1	8	69	5
+E.Piano	Wurly 200	25	64	5
+E.Piano	Pure Wurly	25	65	5
+E.Piano	Phase EP Mix	8	68	5
+E.Piano	80's FM EP	0	68	6
+E.Piano	MetalicEP Ex	0	69	6
+E.Piano	SA E.Piano 1	32	64	6
+E.Piano	SA EP1 Stack	32	66	6
+E.Piano	SA E.Piano 2	32	65	6
+E.Piano	JD8 CrystlEP	0	71	6
+E.Piano	Glassy EP 1	8	70	6
+E.Piano	Tremolo EP	0	69	5
+E.Piano	EP Belle	8	68	6
+E.Piano	BrillClav DB	1	64	8
+E.Piano	BrillClavWah	1	65	8
+Organ	B.Organ Slow	1	65	19
+Organ	Combo Jz.Org	0	70	19
+Organ	Ballad Organ	0	69	19
+Organ	Gospel Spin	0	71	17
+Organ	Full Stops	0	69	17
+Organ	Mellow Bars	32	68	17
+Organ	Lower Organ	0	66	17
+Organ	Light Organ	32	69	17
+Organ	Pipe Organ	8	70	20
+Organ	Nason Flt 8'	16	66	20
+Organ	ChurchOrgan1	0	66	20
+Organ	ChurchOrgan2	8	69	20
+Organ	Accordion	8	66	22
+Organ	Acd Musette	8	64	22
+Organ	Acd Harmonm	8	65	22
+Organ	Animal Mod	16	65	17
+Organ	Surf Monkeys	16	66	17
+Organ	Rising Sun	16	67	17
+Strings/Pad	Chamber Str	16	64	49
+Strings/Pad	String Exp	16	65	49
+Strings/Pad	Full Strings	16	66	49
+Strings/Pad	Strings forI	16	67	49
+Strings/Pad	Epic Strings	1	67	49
+Strings/Pad	Rich Strings	0	71	50
+Strings/Pad	SymphonicStr1	1	67	50
+Strings/Pad	SymphonicStr2	1	65	50
+Strings/Pad	Orchestra	8	66	49
+Strings/Pad	String Trio	0	64	41
+Strings/Pad	Harpiness	0	70	47
+Strings/Pad	OrchestraBrs	1	66	61
+Strings/Pad	Super SynPad	1	71	90
+Strings/Pad	Choir Aahs 1	8	71	53
+Strings/Pad	Choir Aahs 2	8	72	53
+Strings/Pad	D50 StackPad	1	64	89
+Strings/Pad	Legend Pad	0	66	93
+Strings/Pad	Voice of Hvn	1	64	92
+Strings/Pad	New Jupiter	0	69	98
+Strings/Pad	ChordofCnada	0	67	98
+Strings/Pad	JP8 Strings	0	68	51
+Strings/Pad	Air Pad	1	66	54
+Strings/Pad	Boreal Pad	0	68	98
+Strings/Pad	JP8 Hollow	1	70	90
+Strings/Pad	Soft Pad	0	64	90
+Strings/Pad	Solina	0	66	51
+Strings/Pad	Tron Strings	0	67	51
+Synth/Other	Super Saw	8	67	82
+Synth/Other	Trancy Synth	1	65	91
+Synth/Other	Flip Pad	1	64	91
+Synth/Other	D50 Fantasia	0	64	89
+Synth/Other	D50 Stac Hvn	1	65	89
+Synth/Other	D50 FuturePd	0	71	101
+Synth/Other	D50 DigiNDnc	0	66	103
+Synth/Other	EQ Lead	8	68	82
+Synth/Other	DelyResoSaws	0	67	103
+Synth/Other	StrawberyFlt	0	70	74
+Synth/Other	Jazz Scat	0	65	55
+Synth/Other	Ac.Bass wRel	0	67	33
+Synth/Other	Comp'd JBass	0	66	34
+Synth/Other	A.Bass+Cymbl	0	66	33
+Drums	Standard Set	120	0	1
+Drums	Room Set	120	0	9
+Drums	Power Set	120	0	17
+Drums	Electric Set	120	0	25
+Drums	Analog Set	120	0	26
+Drums	Jazz Set	120	0	33
+Drums	Brush Set	120	0	41
+Drums	Orchestra Set	120	0	49
+Drums	SFX Set	120	0	57
+GM2	Piano 1	121	0	1
+GM2	Piano 1w	121	1	1
+GM2	Piano 1d	121	2	1
+GM2	Piano 2	121	0	2
+GM2	Piano 2w	121	1	2
+GM2	Piano 3	121	0	3
+GM2	Piano 3w	121	1	3
+GM2	Honky-tonk	121	0	4
+GM2	Honky-tonk w	121	1	4
+GM2	E.Piano 1	121	0	5
+GM2	Detuned EP 1	121	1	5
+GM2	Vintage EP	121	2	5
+GM2	60's E.Piano	121	3	5
+GM2	E.Piano 2	121	0	6
+GM2	Detuned EP 2	121	1	6
+GM2	St.FM EP	121	2	6
+GM2	EP Legend	121	3	6
+GM2	EP Phaser	121	4	6
+GM2	Harpsi.	121	0	7
+GM2	Coupled Hps.	121	1	7
+GM2	Harpsi.w	121	2	7
+GM2	Harpsi.o	121	3	7
+GM2	Clav.	121	0	8
+GM2	Pulse Clav.	121	1	8
+GM2	Celesta	121	0	9
+GM2	Glockenspiel	121	0	10
+GM2	Music Box	121	0	11
+GM2	Vibraphone	121	0	12
+GM2	Vibraphone w	121	1	12
+GM2	Marimba	121	0	13
+GM2	Marimba w	121	1	13
+GM2	Xylophone	121	0	14
+GM2	TubularBells	121	0	15
+GM2	Church Bell	121	1	15
+GM2	Carillon	121	2	15
+GM2	Santur	121	0	16
+GM2	Organ 1	121	0	17
+GM2	TremoloOrgan	121	1	17
+GM2	60's Organ	121	2	17
+GM2	Organ 2	121	3	17
+GM2	Perc.Organ 1	121	0	18
+GM2	Chorus Organ	121	1	18
+GM2	Perc.Organ 2	121	2	18
+GM2	Rock Organ	121	0	19
+GM2	Church Org.1	121	0	20
+GM2	Church Org.2	121	1	20
+GM2	Church Org.3	121	2	20
+GM2	Reed Organ	121	0	21
+GM2	Puff Organ	121	1	21
+GM2	Accordion 1	121	0	22
+GM2	Accordion 2	121	1	22
+GM2	Harmonica	121	0	23
+GM2	Bandoneon	121	0	24
+GM2	Nylon-str.Gt	121	0	25
+GM2	Ukulele	121	1	25
+GM2	Nylon Gt o	121	2	25
+GM2	Nylon Gt 2	121	3	25
+GM2	Steel-str.Gt	121	0	26
+GM2	12-str.Gt	121	1	26
+GM2	Mandolin	121	2	26
+GM2	Steel+Body	121	3	26
+GM2	Jazz Guitar	121	0	27
+GM2	Hawaiian Gt	121	1	27
+GM2	Clean Guitar	121	0	28
+GM2	Chorus Gt 1	121	1	28
+GM2	Mid Tone Gt	121	2	28
+GM2	Muted Guitar	121	0	29
+GM2	Funk Guitar1	121	1	29
+GM2	Funk Guitar2	121	2	29
+GM2	Chorus Gt 2	121	3	29
+GM2	Overdrive Gt	121	0	30
+GM2	Guitar Pinch	121	1	30
+GM2	DistortionGt	121	0	31
+GM2	Gt Feedback1	121	1	31
+GM2	Dist.Rhy Gt	121	2	31
+GM2	Gt Harmonics	121	0	32
+GM2	Gt Feedback2	121	1	32
+GM2	AcousticBass	121	0	33
+GM2	FingeredBass	121	0	34
+GM2	Finger Slap	121	1	34
+GM2	Picked Bass	121	0	35
+GM2	FretlessBass	121	0	36
+GM2	Slap Bass 1	121	0	37
+GM2	Slap Bass 2	121	0	38
+GM2	Synth Bass 1	121	0	39
+GM2	WarmSyn.Bass	121	1	39
+GM2	Synth Bass 3	121	2	39
+GM2	Clav.Bass	121	3	39
+GM2	Hammer Bass	121	4	39
+GM2	Synth Bass 2	121	0	40
+GM2	Synth Bass 4	121	1	40
+GM2	RubberSyn.Bs	121	2	40
+GM2	Attack Pulse	121	3	40
+GM2	Violin	121	0	41
+GM2	Slow Violin	121	1	41
+GM2	Viola	121	0	42
+GM2	Cello	121	0	43
+GM2	Contrabass	121	0	44
+GM2	Tremolo Str.	121	0	45
+GM2	PizzicatoStr	121	0	46
+GM2	Harp	121	0	47
+GM2	Yang Qin	121	1	47
+GM2	Timpani	121	0	48
+GM2	Strings	121	0	49
+GM2	Orchestra	121	1	49
+GM2	60's Strings	121	2	49
+GM2	Slow Strings	121	0	50
+GM2	Syn.Strings1	121	0	51
+GM2	Syn.Strings3	121	1	51
+GM2	Syn.Strings2	121	0	52
+GM2	Choir 1	121	0	53
+GM2	Choir 2	121	1	53
+GM2	Voice	121	0	54
+GM2	Humming	121	1	54
+GM2	Synth Voice	121	0	55
+GM2	Analog Voice	121	1	55
+GM2	OrchestraHit	121	0	56
+GM2	Bass Hit	121	1	56
+GM2	6th Hit	121	2	56
+GM2	Euro Hit	121	3	56
+GM2	Trumpet	121	0	57
+GM2	Dark Trumpet	121	1	57
+GM2	Trombone 1	121	0	58
+GM2	Trombone 2	121	1	58
+GM2	Bright Tb	121	2	58
+GM2	Tuba	121	0	59
+GM2	MuteTrumpet1	121	0	60
+GM2	MuteTrumpet2	121	1	60
+GM2	French Horn1	121	0	61
+GM2	French Horn2	121	1	61
+GM2	Brass 1	121	0	62
+GM2	Brass 2	121	1	62
+GM2	Synth Brass1	121	0	63
+GM2	Synth Brass3	121	1	63
+GM2	AnalogBrass1	121	2	63
+GM2	Jump Brass	121	3	63
+GM2	Synth Brass2	121	0	64
+GM2	Synth Brass4	121	1	64
+GM2	AnalogBrass2	121	2	64
+GM2	Soprano Sax	121	0	65
+GM2	Alto Sax	121	0	66
+GM2	Tenor Sax	121	0	67
+GM2	Baritone Sax	121	0	68
+GM2	Oboe	121	0	69
+GM2	English Horn	121	0	70
+GM2	Bassoon	121	0	71
+GM2	Clarinet	121	0	72
+GM2	Piccolo	121	0	73
+GM2	Flute	121	0	74
+GM2	Recorder	121	0	75
+GM2	Pan Flute	121	0	76
+GM2	Bottle Blow	121	0	77
+GM2	Shakuhachi	121	0	78
+GM2	Whistle	121	0	79
+GM2	Ocarina	121	0	80
+GM2	Square Lead1	121	0	81
+GM2	Square Lead2	121	1	81
+GM2	Sine Lead	121	2	81
+GM2	Saw Lead 1	121	0	82
+GM2	Saw Lead 2	121	1	82
+GM2	Doctor Solo	121	2	82
+GM2	Natural Lead	121	3	82
+GM2	SequencedSaw	121	4	82
+GM2	Syn.Calliope	121	0	83
+GM2	Chiffer Lead	121	0	84
+GM2	Charang	121	0	85
+GM2	Wire Lead	121	1	85
+GM2	Solo Vox	121	0	86
+GM2	5th Saw Lead	121	0	87
+GM2	Bass+Lead	121	0	88
+GM2	Delayed Lead	121	1	88
+GM2	Fantasia	121	0	89
+GM2	Warm Pad	121	0	90
+GM2	Sine Pad	121	1	90
+GM2	Polysynth	121	0	91
+GM2	Space Voice	121	0	92
+GM2	Itopia	121	1	92
+GM2	Bowed Glass	121	0	93
+GM2	Metallic Pad	121	0	94
+GM2	Halo Pad	121	0	95
+GM2	Sweep Pad	121	0	96
+GM2	Ice Rain	121	0	97
+GM2	Soundtrack	121	0	98
+GM2	Crystal	121	0	99
+GM2	Synth Mallet	121	1	99
+GM2	Atmosphere	121	0	100
+GM2	Brightness	121	0	101
+GM2	Goblins	121	0	102
+GM2	Echo Drops	121	0	103
+GM2	Echo Bell	121	1	103
+GM2	Echo Pan	121	2	103
+GM2	Star Theme	121	0	104
+GM2	Sitar 1	121	0	105
+GM2	Sitar 2	121	1	105
+GM2	Banjo	121	0	106
+GM2	Shamisen	121	0	107
+GM2	Koto	121	0	108
+GM2	Taisho Koto	121	1	108
+GM2	Kalimba	121	0	109
+GM2	Bagpipe	121	0	110
+GM2	Fiddle	121	0	111
+GM2	Shanai	121	0	112
+GM2	Tinkle Bell	121	0	113
+GM2	Agogo	121	0	114
+GM2	Steel Drums	121	0	115
+GM2	Woodblock	121	0	116
+GM2	Castanets	121	1	116
+GM2	Taiko	121	0	117
+GM2	Concert BD	121	1	117
+GM2	Melodic Tom1	121	0	118
+GM2	Melodic Tom2	121	1	118
+GM2	Synth Drum	121	0	119
+GM2	TR-808 Tom	121	1	119
+GM2	Elec.Perc.	121	2	119
+GM2	Reverse Cym.	121	0	120
+GM2	Gt FretNoise	121	0	121
+GM2	Gt Cut Noise	121	1	121
+GM2	BsStringSlap	121	2	121
+GM2	Breath Noise	121	0	122
+GM2	Fl.Key Click	121	1	122
+GM2	Seashore	121	0	123
+GM2	Rain	121	1	123
+GM2	Thunder	121	2	123
+GM2	Wind	121	3	123
+GM2	Stream	121	4	123
+GM2	Bubble	121	5	123
+GM2	Bird 1	121	0	124
+GM2	Dog	121	1	124
+GM2	Horse Gallop	121	2	124
+GM2	Bird 2	121	3	124
+GM2	Telephone 1	121	0	125
+GM2	Telephone 2	121	1	125
+GM2	DoorCreaking	121	2	125
+GM2	Door	121	3	125
+GM2	Scratch	121	4	125
+GM2	Wind Chimes	121	5	125
+GM2	Helicopter	121	0	126
+GM2	Car Engine	121	1	126
+GM2	Car Stop	121	2	126
+GM2	Car Pass	121	3	126
+GM2	Car Crash	121	4	126
+GM2	Siren	121	5	126
+GM2	Train	121	6	126
+GM2	Jetplane	121	7	126
+GM2	Starship	121	8	126
+GM2	Burst Noise	121	9	126
+GM2	Applause	121	0	127
+GM2	Laughing	121	1	127
+GM2	Screaming	121	2	127
+GM2	Punch	121	3	127
+GM2	Heart Beat	121	4	127
+GM2	Footsteps	121	5	127
+GM2	Gun Shot	121	0	128
+GM2	Machine Gun	121	1	128
+GM2	Laser Gun	121	2	128
+GM2	Explosion	121	3	128

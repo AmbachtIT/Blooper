@@ -3,6 +3,9 @@ using System.Text.Json;
 
 namespace Blooper.Player;
 
+/// <summary>A sound of an instrument, as its MIDI bank and program (0-127) choose it.</summary>
+public sealed record OutputToneSetting(string Instrument, int Msb, int Lsb, int Program);
+
 /// <summary>What the player remembers between runs, in %USERPROFILE%\.blooper\player.json (or BLOOPER_HOME).</summary>
 public sealed class PlayerSettings
 {
@@ -10,6 +13,9 @@ public sealed class PlayerSettings
 
     /// <summary>The MIDI output the keyboard's notes are sent to (null: none), whether or not the player sounds them too.</summary>
     public string? MidiOutput { get; set; }
+
+    /// <summary>The sound chosen on an instrument (InstrumentPreset), by MIDI output name; outputs not listed keep their own.</summary>
+    public Dictionary<string, OutputToneSetting> OutputTones { get; set; } = [];
 
     /// <summary>The sound output of the song and the keyboard's sound (null: Windows' default), and its name for when it is not connected.</summary>
     public string? SoundDevice { get; set; }

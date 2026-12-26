@@ -10,6 +10,9 @@ public sealed record SoundPreset(string Name, int Bank, int Program)
 {
     public bool IsDrumKit => Bank >= 128;
 
+    /// <summary>A drum kit, also one in GM2's rhythm bank (120), where a font may list its kits a second time.</summary>
+    private bool HasDrums => IsDrumKit || Bank == 120;
+
     // General MIDI families, 8 programs each
     private static readonly string[] Families =
     [
@@ -17,7 +20,9 @@ public sealed record SoundPreset(string Name, int Bank, int Program)
         "Reed", "Pipe", "Synth lead", "Synth pad", "Synth effects", "Ethnic", "Percussive", "Sound effects",
     ];
 
-    public string Family => IsDrumKit ? "Drum kits" : Families[Math.Clamp(Program / 8, 0, 15)];
+    public IReadOnlyList<string> Tags { get; } = Blooper.Core.Sounds.SoundTags.For(Name, Program, Bank is >= 128 or 120);
+
+    public string Family => HasDrums ? "Drum kits" : Families[Math.Clamp(Program / 8, 0, 15)];
 }
 
 /// <summary>
