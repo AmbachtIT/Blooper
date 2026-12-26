@@ -69,7 +69,7 @@ public partial class SoundBrowser : Window
             ? _player.SoundError ?? ""
             : _player.OutputName is null ? (_instrument == InstrumentPreset.GeneralMidi ? "Choose a synth or keyboard that follows General MIDI" : $"Choose the {_instrument.Name}") + " as MIDI output to pick its sounds."
             : _player.KeyboardSoundOn ? "Blooper sounds the keyboard as well. Turn that off under Blooper's sounds to hear only the instrument."
-            : _player.OutputIsKeyboard ? "If every key sounds twice, turn Local Control off on the instrument."
+            : _player.OutputIsKeyboard ? "If every key sounds twice, the instrument ignores Blooper's Local Off: turn Local Control off in its settings."
             : "";
         Hint.Visibility = Hint.Text.Length > 0 ? Visibility.Visible : Visibility.Collapsed;
         Filter();

@@ -565,7 +565,7 @@ public partial class MainWindow : Window
                 Header = name, IsCheckable = true, IsChecked = _midiOut?.Name == name,
                 ToolTip = "Send the keyboard's notes to this port, moved back to the song's key when transposing"
                           + (_midi?.Name == name
-                              ? ".\nThis is the keyboard you play on: turn Local Control off in its settings, or it sounds every key twice\n(once by itself, once from the player). Without transposing you don't need this output."
+                              ? ".\nThis is the keyboard you play on: its Local Control is switched off while it is connected, so a key sounds once.\nIf keys still sound twice, it ignores that (the Roland FP-60X does): turn Local Control off in its settings."
                               : ""),
             };
             item.Click += (_, _) => ConnectOutput(name, quiet: false);
@@ -597,11 +597,15 @@ public partial class MainWindow : Window
         var old = _midiOut;
         _midiOut = output;
         old?.Dispose();
+        UpdateLocalControl();
         ApplyOutputTone();
         _settings.MidiOutput = name;
         _settings.Save();
         UpdateMidiButton();
     }
+
+    /// <summary>The keyboard's keys go through the player when it is also the output; otherwise it sounds them itself.</summary>
+    private void UpdateLocalControl() => _midiOut?.SetLocalControl(!OutputIsKeyboard);
 
     private void ShowLoopMessage(string input, string output)
         => MessageBox.Show(this, $"What is sent to {output} comes straight back on {input}, so every key would repeat for ever. "
@@ -655,6 +659,7 @@ public partial class MainWindow : Window
             DisconnectOutput();
             if (!quiet) ShowLoopMessage(name, output.Name);
         }
+        UpdateLocalControl();
         if (_settings.KeyboardSound == true) EnsureSynth();
         _midi.Note += (note, velocity) =>
         {
@@ -934,6 +939,7 @@ public partial class MainWindow : Window
         _midi = null;
         _synth?.AllNotesOff();
         _midiOut?.AllNotesOff();
+        UpdateLocalControl();
         _held.Clear();
         _changeAt = null;
         if (_open is not null && _engine is not null) _open.End = _engine.Position;

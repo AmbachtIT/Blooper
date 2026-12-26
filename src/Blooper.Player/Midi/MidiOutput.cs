@@ -19,6 +19,7 @@ public sealed class MidiOutput : IDisposable
     private readonly object _lock = new();
     private readonly Dictionary<int, int> _sounding = [];  // played key -> key sent
     private int _channel;
+    private bool _localOff;
     private bool _drums;  // every key is another drum: not transposed
 
     public string Name { get; }
@@ -68,6 +69,23 @@ public sealed class MidiOutput : IDisposable
             AllNotesOff();
             _channel = 0;
             _drums = false;
+        }
+    }
+
+    /// <summary>
+    /// Local Control, standard MIDI (controller 122): off, a keyboard no longer sounds its own keys, only what it is
+    /// sent, so a key passed back to it sounds once. Sent on every channel, as the keyboard's own is not known.
+    /// Some keyboards ignore it (Roland FP-60X). What it was cannot be asked; on is how MIDI instruments start,
+    /// and closing the output puts it back on.
+    /// </summary>
+    public void SetLocalControl(bool on)
+    {
+        lock (_lock)
+        {
+            if (on != _localOff) return;
+            AllNotesOff();  // before the keys change sides
+            _localOff = !on;
+            for (var channel = 0; channel < 16; channel++) SendRaw(0xB0 | channel | 122 << 8 | (on ? 127 : 0) << 16);
         }
     }
 
@@ -124,6 +142,7 @@ public sealed class MidiOutput : IDisposable
     public void Dispose()
     {
         AllNotesOff();
+        SetLocalControl(true);
         _out?.Dispose();
     }
 }
