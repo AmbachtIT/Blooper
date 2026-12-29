@@ -62,6 +62,13 @@
                             ToolTip="Speed: play the song slower or faster without changing its pitch ([ and ] step it)">
                         <TextBlock x:Name="SpeedText" Text="100%" FontFamily="Consolas" FontSize="14" MinWidth="36" TextAlignment="Center" />
                     </Button>
+                    <StackPanel Orientation="Horizontal" Margin="10,0,0,0" Background="Transparent" MouseWheel="OnVolumeWheel"
+                                ToolTip="The song's volume (the mouse wheel changes it too). The keyboard's sound has its own volume, in the sound browser.">
+                        <TextBlock Style="{StaticResource Glyph}" Text="&#xE767;" Foreground="{StaticResource Dim}" Margin="0,0,4,0" />
+                        <Slider x:Name="VolumeSlider" Minimum="0" Maximum="1" Width="90" Focusable="False" IsMoveToPointEnabled="True" VerticalAlignment="Center"
+                                ValueChanged="OnVolume" PreviewMouseLeftButtonUp="OnVolumeSet" />
+                        <TextBlock x:Name="VolumeText" FontFamily="Consolas" Foreground="{StaticResource Dim}" VerticalAlignment="Center" MinWidth="32" TextAlignment="Right" />
+                    </StackPanel>
                 </StackPanel>
 
                 <StackPanel x:Name="TimeGroup" Grid.Column="4" VerticalAlignment="Center" MinWidth="150">

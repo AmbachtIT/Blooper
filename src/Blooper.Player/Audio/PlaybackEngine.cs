@@ -20,6 +20,7 @@ public sealed class PlaybackEngine : IDisposable
     private readonly BarTimeline _timeline;
     private readonly StemMixer _mixer;
     private readonly TimeStretcher _stretcher;
+    private readonly SongVolume _volume;
     private IWavePlayer? _output;
     private string? _deviceId;
     private LoopMode _loop = LoopMode.Off;
@@ -33,6 +34,7 @@ public sealed class PlaybackEngine : IDisposable
         _mixer = new StemMixer(song.Stems, song.SampleRate);
         _mixer.Jumped += () => _pendingLoopUpdate = true;
         _stretcher = new TimeStretcher(_mixer);
+        _volume = new SongVolume(_stretcher);
     }
 
     /// <summary>Playback speed (1 = as recorded), pitch unchanged.</summary>
@@ -41,6 +43,9 @@ public sealed class PlaybackEngine : IDisposable
         get => _stretcher.Speed;
         set => _stretcher.Speed = value;
     }
+
+    /// <summary>The song's volume, 0 to 1 (as recorded); the keyboard's sound has its own.</summary>
+    public double Volume { set => _volume.Level = value; }
 
     private volatile bool _pendingLoopUpdate;
 
@@ -97,14 +102,14 @@ public sealed class PlaybackEngine : IDisposable
     {
         try
         {
-            var wasapi = SoundOutput.Open(_stretcher, _deviceId, WasapiLatencyMs);
+            var wasapi = SoundOutput.Open(_volume, _deviceId, WasapiLatencyMs);
             _latencyMs = WasapiLatencyMs;
             return wasapi;
         }
         catch (Exception)
         {
             var waveOut = new WaveOutEvent { DesiredLatency = WaveOutLatencyMs, NumberOfBuffers = 3 };
-            waveOut.Init(_stretcher);
+            waveOut.Init(_volume);
             _latencyMs = WaveOutLatencyMs;
             return waveOut;
         }

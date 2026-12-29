@@ -36,6 +36,9 @@ public sealed class PlayerSettings
     /// <summary>Playback speed per song ("Artist - Title"), as last chosen; songs not listed play at 1.</summary>
     public Dictionary<string, double> Speeds { get; set; } = [];
 
+    /// <summary>The song's volume, 0 to 1 (as recorded); the keyboard's sound has its own (<see cref="SoundVolume"/>).</summary>
+    public double SongVolume { get; set; } = 1;
+
     /// <summary>The keyboard's SoundFont (null: GeneralUser GS from bootstrap or next to the program).</summary>
     public string? SoundFont { get; set; }
     public int SoundBank { get; set; }

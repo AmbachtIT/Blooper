@@ -119,6 +119,7 @@ public partial class MainWindow : Window
             Width = Math.Min(Width, SystemParameters.WorkArea.Width);
             Height = Math.Min(Height, SystemParameters.WorkArea.Height);
         }
+        VolumeSlider.Value = _settings.SongVolume;
         UpdateSoundOutputButton();
         CompositionTarget.Rendering += OnFrame;
         if (!NoMidi && _settings.MidiDevice is { } device && MidiConnection.InputNames().Contains(device))
@@ -171,7 +172,7 @@ public partial class MainWindow : Window
             _open = null;
             if (_settings.Transpositions.TryGetValue(SongKey, out var chosen)) song.Transpose ??= chosen;  // chosen before the .bloop held it
             ApplyTranspose();
-            _engine = new PlaybackEngine(song, _context.Timeline, _settings.SoundDevice);
+            _engine = new PlaybackEngine(song, _context.Timeline, _settings.SoundDevice) { Volume = _settings.SongVolume };
             _engine.Speed = _settings.Speeds.TryGetValue(SongKey, out var speed) ? speed : 1;
             UpdateSpeedButton();
             _mutedStems.Clear();
@@ -1902,6 +1903,24 @@ public partial class MainWindow : Window
         var speed = _engine?.Speed ?? 1;
         SpeedText.Text = $"{speed * 100:0}%";
         SpeedText.Foreground = Math.Abs(speed - 1) < 1e-6 ? (Brush)FindResource("Text") : (Brush)FindResource("Accent");
+    }
+
+    // ------------------------------------------------------------------ volume
+
+    private void OnVolume(object sender, RoutedPropertyChangedEventArgs<double> e)
+    {
+        _settings.SongVolume = e.NewValue;
+        if (_engine is not null) _engine.Volume = e.NewValue;
+        VolumeText.Text = $"{e.NewValue * 100:0}%";
+    }
+
+    private void OnVolumeSet(object sender, MouseButtonEventArgs e) => _settings.Save();
+
+    private void OnVolumeWheel(object sender, MouseWheelEventArgs e)
+    {
+        VolumeSlider.Value = Math.Round(VolumeSlider.Value + Math.Sign(e.Delta) * 0.05, 2);
+        _settings.Save();
+        e.Handled = true;
     }
 
     /// <summary>Sets the play position without playing (for screenshots and tests).</summary>
